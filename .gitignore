@@ -1,0 +1,32 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Python & distil artifacts
+.venv/
+__pycache__/
+*.pyc
+*.gguf
+*.tar
+my-model/
+my-model-*/
+my-model-merged/
+llama.cpp-src/
+
+# Nested hackathon workspace repo (tracked separately)
+hackathon-mds/distil-hackathon/
+
+# Rust / Cargo
+api/target/
+**/*.rs.bk
+
+# Node / SvelteKit / Playwright
+web/node_modules/
+web/.svelte-kit/
+web/build/
+web/playwright-report/
+web/test-results/
+
+# OS & editor
+.DS_Store
