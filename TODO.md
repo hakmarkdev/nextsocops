@@ -27,7 +27,7 @@ Every phase and sub-bullet below maps to **one atomic Conventional Commit**. Che
 
 ## Phase 1 — Foundation (Compose, Rust/Axum, OIDC, Sessions & CSRF)
 
-- [ ] `chore(infra): add compose.yaml with PostgreSQL and local Keycloak OIDC realm`
+- [x] `chore(infra): add compose.yaml with PostgreSQL and local Keycloak OIDC realm`
   - Add persistent PostgreSQL 16 service and local Keycloak container with pre-imported realm (`nextsocops`), PKCE client, 2 test `analyst` users, and 1 `reader` user.
 - [ ] `chore(api): scaffold Rust Axum workspace, config, and SQLx database pool`
   - Create `api/Cargo.toml`, `api/Cargo.lock`, `api/src/lib.rs`, `api/src/main.rs`, `api/src/config.rs`, `api/src/db.rs` with typed env config (`ENABLE_NEON`, OIDC, DB, provider URLs) and structured tracing (redacting payloads/secrets).

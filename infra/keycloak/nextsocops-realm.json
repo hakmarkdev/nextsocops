@@ -1,0 +1,83 @@
+{
+  "realm": "nextsocops",
+  "enabled": true,
+  "displayName": "NextSOCOps Local Dev",
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "clients": [
+    {
+      "clientId": "nextsocops-web",
+      "name": "NextSOCOps Console",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "nextsocops-dev-secret",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "redirectUris": [
+        "http://localhost:3000/api/auth/callback",
+        "http://127.0.0.1:3000/api/auth/callback"
+      ],
+      "webOrigins": [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      }
+    }
+  ],
+  "users": [
+    {
+      "id": "11111111-1111-4111-8111-111111111111",
+      "username": "analyst-a",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Alice",
+      "lastName": "Chen",
+      "email": "analyst-a@nextsocops.local",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "analyst-a-pass",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "22222222-2222-4222-8222-222222222222",
+      "username": "analyst-b",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Bob",
+      "lastName": "Patel",
+      "email": "analyst-b@nextsocops.local",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "analyst-b-pass",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "33333333-3333-4333-8333-333333333333",
+      "username": "reader-1",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Carol",
+      "lastName": "Diaz",
+      "email": "reader-1@nextsocops.local",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "reader-1-pass",
+          "temporary": false
+        }
+      ]
+    }
+  ]
+}
