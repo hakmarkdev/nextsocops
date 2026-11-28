@@ -20,7 +20,7 @@ Every phase and sub-bullet below maps to **one atomic Conventional Commit**. Che
   - Update `docs/final-impl.md` L49 from `Offline proof status · pending` to `Verified` with winning Dataset ID (`dabefaa3-8bf7-4677-866b-cae97581f430`), SLM ID (`2865a627-f880-4121-b400-080236f3f24b`), `llama.cpp` build (`b12774`), `Q4_K_M` SHA256 digests, scores, and M5 latencies.
 - [x] `docs: add commit-by-commit Track B roadmap in TODO.md`
   - Commit this `TODO.md` checklist as the tracked execution plan.
-- [ ] `chore(env): add root README.md and .env.example with provider configuration`
+- [x] `chore(env): add root README.md and .env.example with provider configuration`
   - Document local setup, OIDC choice (Compose Keycloak default), `ENABLE_NEON=false` default, `TAVILY_API_KEY`, `GCP_GEMINI_API_KEY`, and local `llama-server` (`-c 4096 -np 1`) URL.
 
 ---
