@@ -20,8 +20,8 @@ my-model-merged/
 llama.cpp-src/
 
 # Demo
-!demo.mp4
 *.mp4
+!/docs/demo.mp4
 
 # Nested hackathon workspace repo (tracked separately)
 hackathon-mds/distil-hackathon/
