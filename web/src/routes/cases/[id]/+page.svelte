@@ -16,6 +16,7 @@
     type SessionInfo
   } from '$lib/api';
   import { priorityClasses } from '$lib/handoff-utils';
+  import HandoffPanel from '$lib/HandoffPanel.svelte';
 
   const sessionCtx = getContext<{ current: SessionInfo | null; loading: boolean }>('session');
 
@@ -401,6 +402,12 @@
         </ul>
       {/if}
     </section>
+
+    <HandoffPanel
+      {caseDetail}
+      session={sessionCtx.current}
+      onMutated={refreshCase}
+    />
 
     <section class="space-y-3 rounded-xl border border-slate-800 bg-slate-900/50 p-5">
       <h2 class="text-base font-semibold text-white">Event Timeline ({caseDetail.events.length})</h2>
