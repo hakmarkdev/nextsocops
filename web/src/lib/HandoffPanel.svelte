@@ -4,6 +4,7 @@
     ApiClientError,
     getCurrentHandoff,
     getHandoffHistory,
+    isAbortError,
     isSafeHttpsUrl,
     publishHandoff,
     type CaseDetailResponse,
@@ -14,6 +15,8 @@
     createEmptyDraft,
     handoffStateClasses,
     handoffStateLabel,
+    MAX_CITATIONS,
+    MAX_OPEN_QUESTIONS,
     recoverDraftOnConflict,
     validateDraftForPublish,
     type HandoffDraft
@@ -22,17 +25,22 @@
   let {
     caseDetail,
     session,
-    onMutated
+    onMutated,
+    importedDraft = null,
+    onDraftImportConsumed
   }: {
     caseDetail: CaseDetailResponse;
     session: SessionInfo;
     onMutated: () => Promise<void>;
+    importedDraft?: { id: number; draft: HandoffDraft } | null;
+    onDraftImportConsumed?: () => void;
   } = $props();
 
   let currentHandoff = $state<HandoffRevisionView | null>(null);
   let history = $state<HandoffRevisionView[]>([]);
   let nextBeforeRevision = $state<number | null>(null);
   let loading = $state(true);
+  let loadingMoreHistory = $state(false);
   let showHistory = $state(false);
   let showPublishForm = $state(false);
   let submitting = $state(false);
@@ -41,6 +49,7 @@
   let successNotice = $state<string | null>(null);
 
   let draft = $state<HandoffDraft>(createEmptyDraft());
+  let publishFormEl = $state<HTMLFormElement | null>(null);
 
   let isAnalyst = $derived(session.role === 'analyst');
   let canPublish = $derived(
@@ -53,24 +62,91 @@
       currentHandoff.state === 'awaiting_acknowledgment'
   );
 
-  async function loadHandoffData(appendHistory = false) {
+  let linkedFindingIds = $derived(new Set(caseDetail.findings.map((f) => f.id)));
+  let checkedCitationCount = $derived(Object.keys(draft.citations).length);
+  let detachedCitationIds = $derived(
+    Object.keys(draft.citations).filter((id) => !linkedFindingIds.has(id))
+  );
+
+  let handoffSeq = 0;
+  let handoffAbortController: AbortController | null = null;
+  let historyMoreAbortController: AbortController | null = null;
+  let lastImportedId = 0;
+
+  function mergeHistoryRevisions(
+    existing: HandoffRevisionView[],
+    incoming: HandoffRevisionView[]
+  ): HandoffRevisionView[] {
+    const seen = new Set(existing.map((r) => r.revision));
+    const merged = [...existing];
+    for (const item of incoming) {
+      if (!seen.has(item.revision)) {
+        seen.add(item.revision);
+        merged.push(item);
+      }
+    }
+    return merged;
+  }
+
+  async function loadHandoffData(appendHistory = false, preserveError = false) {
+    if (appendHistory) {
+      if (loadingMoreHistory || loading || nextBeforeRevision === null) return;
+      historyMoreAbortController?.abort();
+      const controller = new AbortController();
+      historyMoreAbortController = controller;
+      loadingMoreHistory = true;
+      if (!preserveError) {
+        error = null;
+      }
+      try {
+        const hist = await getHandoffHistory(caseDetail.id, nextBeforeRevision, {
+          signal: controller.signal
+        });
+        if (controller.signal.aborted) return;
+        history = mergeHistoryRevisions(history, hist.items);
+        nextBeforeRevision = hist.next_before_revision;
+      } catch (err) {
+        if (isAbortError(err)) return;
+        if (!preserveError) {
+          error = err instanceof ApiClientError ? err.message : 'Failed to load older revisions';
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          loadingMoreHistory = false;
+        }
+      }
+      return;
+    }
+
+    handoffAbortController?.abort();
+    historyMoreAbortController?.abort();
+    const controller = new AbortController();
+    handoffAbortController = controller;
+    const seq = ++handoffSeq;
+
     loading = true;
-    error = null;
+    loadingMoreHistory = false;
+    if (!preserveError) {
+      error = null;
+    }
     try {
       const [cur, hist] = await Promise.all([
-        getCurrentHandoff(caseDetail.id),
-        getHandoffHistory(
-          caseDetail.id,
-          appendHistory ? (nextBeforeRevision ?? undefined) : undefined
-        )
+        getCurrentHandoff(caseDetail.id, { signal: controller.signal }),
+        getHandoffHistory(caseDetail.id, undefined, { signal: controller.signal })
       ]);
+      if (seq !== handoffSeq) return;
       currentHandoff = cur;
-      history = appendHistory ? [...history, ...hist.items] : hist.items;
+      history = mergeHistoryRevisions([], hist.items);
       nextBeforeRevision = hist.next_before_revision;
     } catch (err) {
-      error = err instanceof ApiClientError ? err.message : 'Failed to load handoff';
+      if (isAbortError(err) || seq !== handoffSeq) return;
+      if (!preserveError) {
+        error = err instanceof ApiClientError ? err.message : 'Failed to load handoff';
+      }
     } finally {
-      loading = false;
+      if (seq === handoffSeq) {
+        loading = false;
+      }
     }
   }
 
@@ -80,10 +156,37 @@
     if (_id && _updated) {
       void loadHandoffData(false);
     }
+    return () => {
+      handoffAbortController?.abort();
+      historyMoreAbortController?.abort();
+    };
+  });
+
+  $effect(() => {
+    if (importedDraft && importedDraft.id !== lastImportedId && isAnalyst && caseDetail.status === 'open') {
+      lastImportedId = importedDraft.id;
+      draft = {
+        ...importedDraft.draft,
+        openQuestions: [...importedDraft.draft.openQuestions],
+        citations: { ...importedDraft.draft.citations }
+      };
+      showPublishForm = true;
+      error = null;
+      conflictNotice = null;
+      successNotice =
+        'Editable handoff draft populated from AI investigation — review, edit, and verify citations before publishing.';
+      onDraftImportConsumed?.();
+      queueMicrotask(() => {
+        publishFormEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      });
+    }
   });
 
   function toggleCitation(findingId: string, checked: boolean) {
     if (checked) {
+      if (!(findingId in draft.citations) && Object.keys(draft.citations).length >= MAX_CITATIONS) {
+        return;
+      }
       draft.citations = { ...draft.citations, [findingId]: draft.citations[findingId] ?? '' };
     } else {
       const next = { ...draft.citations };
@@ -92,18 +195,44 @@
     }
   }
 
+  function removeDetachedCitation(findingId: string) {
+    const next = { ...draft.citations };
+    delete next[findingId];
+    draft.citations = next;
+  }
+
+  function removeAllDetachedCitations() {
+    const next: Record<string, string> = {};
+    for (const [id, obs] of Object.entries(draft.citations)) {
+      if (linkedFindingIds.has(id)) {
+        next[id] = obs;
+      }
+    }
+    draft.citations = next;
+  }
+
   function updateCitationObservation(findingId: string, value: string) {
     draft.citations = { ...draft.citations, [findingId]: value };
   }
 
   function addOpenQuestion() {
-    if (draft.openQuestions.length < 20) {
+    if (draft.openQuestions.length < MAX_OPEN_QUESTIONS) {
       draft.openQuestions = [...draft.openQuestions, ''];
     }
   }
 
   function removeOpenQuestion(index: number) {
     draft.openQuestions = draft.openQuestions.filter((_, i) => i !== index);
+  }
+
+  async function refreshAfterMutation() {
+    const prevUpdatedAt = caseDetail.updated_at;
+    await onMutated();
+    // onMutated triggers $effect via caseDetail.updated_at when the timestamp advances;
+    // only explicitly reload if the timestamp was unchanged (e.g., identical replay).
+    if (caseDetail.updated_at === prevUpdatedAt) {
+      await loadHandoffData(false);
+    }
   }
 
   async function handlePublish(e: SubmitEvent) {
@@ -117,7 +246,7 @@
       return;
     }
 
-    const validationErr = validateDraftForPublish(draft);
+    const validationErr = validateDraftForPublish(draft, linkedFindingIds);
     if (validationErr) {
       error = validationErr;
       return;
@@ -125,12 +254,10 @@
 
     submitting = true;
     try {
-      const citations = Object.entries(draft.citations)
-        .filter(([, obs]) => obs.trim().length > 0)
-        .map(([finding_id, observation]) => ({
-          finding_id,
-          observation: observation.trim()
-        }));
+      const citations = Object.entries(draft.citations).map(([finding_id, observation]) => ({
+        finding_id,
+        observation: observation.trim()
+      }));
 
       const published = await publishHandoff(caseDetail.id, {
         request_id: draft.requestId,
@@ -147,8 +274,7 @@
       draft = createEmptyDraft();
       showPublishForm = false;
       successNotice = `Published handoff revision ${published.revision}.`;
-      await onMutated();
-      await loadHandoffData(false);
+      await refreshAfterMutation();
     } catch (err) {
       if (err instanceof ApiClientError && err.status === 409) {
         // Preserve the analyst's draft and mint a fresh request_id UUID before retry
@@ -157,8 +283,7 @@
           'Case state changed while you were editing (conflict: ' +
           err.code +
           '). Your draft was preserved and reloaded with the latest case state — review and resubmit.';
-        await onMutated();
-        await loadHandoffData(false);
+        await refreshAfterMutation();
       } else {
         error = err instanceof ApiClientError ? err.message : 'Failed to publish handoff';
       }
@@ -175,11 +300,10 @@
     try {
       const receipt = await acknowledgeHandoff(caseDetail.id, currentHandoff.revision);
       successNotice = `Acknowledged revision ${receipt.revision}.`;
-      await onMutated();
-      await loadHandoffData(false);
+      await refreshAfterMutation();
     } catch (err) {
       error = err instanceof ApiClientError ? err.message : 'Failed to acknowledge handoff';
-      await loadHandoffData(false);
+      await loadHandoffData(false, true);
     } finally {
       submitting = false;
     }
@@ -198,6 +322,7 @@
       {#if history.length > 0}
         <button
           type="button"
+          aria-expanded={showHistory}
           onclick={() => (showHistory = !showHistory)}
           class="rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
         >
@@ -207,7 +332,7 @@
       {#if isAnalyst}
         <button
           type="button"
-          disabled={!canPublish}
+          disabled={!canPublish && !showPublishForm}
           onclick={() => (showPublishForm = !showPublishForm)}
           class="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-40"
         >
@@ -228,17 +353,26 @@
   {/if}
 
   {#if conflictNotice}
-    <div class="rounded-md border border-amber-500/50 bg-amber-500/15 px-4 py-3 text-sm text-amber-100">
+    <div
+      role="alert"
+      class="rounded-md border border-amber-500/50 bg-amber-500/15 px-4 py-3 text-sm text-amber-100"
+    >
       {conflictNotice}
     </div>
   {/if}
   {#if error}
-    <div class="rounded-md border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
+    <div
+      role="alert"
+      class="rounded-md border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200"
+    >
       {error}
     </div>
   {/if}
   {#if successNotice}
-    <div class="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-200">
+    <div
+      role="status"
+      class="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-200"
+    >
       {successNotice}
     </div>
   {/if}
@@ -314,7 +448,7 @@
             Open Questions
           </h3>
           <ul class="list-disc space-y-1 pl-5 text-sm text-slate-200">
-            {#each currentHandoff.open_questions as q}
+            {#each currentHandoff.open_questions as q, idx (idx)}
               <li class="whitespace-pre-wrap">{q}</li>
             {/each}
           </ul>
@@ -340,15 +474,22 @@
                 {#if citation.summary}
                   <p class="mt-1 whitespace-pre-wrap text-slate-400">{citation.summary}</p>
                 {/if}
-                {#if citation.source_reference && isSafeHttpsUrl(citation.source_reference)}
-                  <a
-                    href={citation.source_reference}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    class="mt-1 inline-block text-sky-400 underline"
-                  >
-                    {citation.source_reference}
-                  </a>
+                {#if citation.source_reference}
+                  <p class="mt-1 text-xs text-slate-400">
+                    Ref:
+                    {#if isSafeHttpsUrl(citation.source_reference)}
+                      <a
+                        href={citation.source_reference}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="text-sky-400 underline"
+                      >
+                        {citation.source_reference}
+                      </a>
+                    {:else}
+                      <span>{citation.source_reference}</span>
+                    {/if}
+                  </p>
                 {/if}
               {:else}
                 <p class="italic text-amber-300">
@@ -368,15 +509,16 @@
     <p class="text-sm text-slate-400">No handoff published for this case yet.</p>
   {/if}
 
-  {#if showPublishForm && canPublish}
+  {#if showPublishForm && isAnalyst && caseDetail.status === 'open'}
     <form
+      bind:this={publishFormEl}
       onsubmit={handlePublish}
       class="space-y-4 rounded-lg border border-emerald-500/30 bg-slate-950/80 p-4"
     >
       <div class="flex items-center justify-between">
         <h3 class="text-sm font-semibold text-white">
           Draft Revision {(currentHandoff?.revision ?? 0) + 1} for
-          {caseDetail.current_assignee_name ?? 'Current Assignee'}
+          {caseDetail.current_assignee_name ?? 'Unassigned (assign before publishing)'}
         </h3>
         <span class="font-mono text-[11px] text-slate-500">req: {draft.requestId.slice(0, 8)}</span>
       </div>
@@ -435,19 +577,23 @@
 
       <div class="space-y-2">
         <div class="flex items-center justify-between">
-          <span class="text-xs font-medium text-slate-300">Open questions (0–20)</span>
+          <span class="text-xs font-medium text-slate-300">
+            Open questions ({draft.openQuestions.filter((q) => q.trim().length > 0).length} / {MAX_OPEN_QUESTIONS})
+          </span>
           <button
             type="button"
+            disabled={draft.openQuestions.length >= MAX_OPEN_QUESTIONS}
             onclick={addOpenQuestion}
-            class="text-xs text-emerald-400 hover:underline"
+            class="text-xs text-emerald-400 hover:underline disabled:opacity-40"
           >
             + Add question
           </button>
         </div>
-        {#each draft.openQuestions as _, idx}
+        {#each draft.openQuestions as _, idx (idx)}
           <div class="flex gap-2">
             <input
               type="text"
+              aria-label={`Open question ${idx + 1}`}
               maxlength="2000"
               bind:value={draft.openQuestions[idx]}
               placeholder="Unresolved question for the receiving analyst"
@@ -465,20 +611,71 @@
       </div>
 
       <div class="space-y-2">
-        <span class="block text-xs font-medium text-slate-300">
-          Citations (select 1–20 linked findings and record your observation)
-        </span>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="block text-xs font-medium text-slate-300">
+            Citations (select 1–{MAX_CITATIONS} linked findings and record your observation)
+          </span>
+          <span class="text-xs text-slate-400">
+            {checkedCitationCount} / {MAX_CITATIONS} selected
+          </span>
+        </div>
+
+        {#if detachedCitationIds.length > 0}
+          <div
+            role="alert"
+            class="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="font-semibold">
+                Detached finding citation(s) detected — remove before publishing:
+              </span>
+              {#if detachedCitationIds.length > 1}
+                <button
+                  type="button"
+                  onclick={removeAllDetachedCitations}
+                  class="rounded border border-amber-400/50 px-2 py-0.5 text-amber-100 hover:bg-amber-500/20"
+                >
+                  Remove all detached
+                </button>
+              {/if}
+            </div>
+            <ul class="space-y-1.5">
+              {#each detachedCitationIds as detachedId (detachedId)}
+                <li class="flex flex-wrap items-center justify-between gap-2 rounded bg-slate-950/60 px-2.5 py-1.5">
+                  <div class="min-w-0 flex-1">
+                    <span class="font-mono text-amber-300">{detachedId}</span>
+                    {#if draft.citations[detachedId]?.trim()}
+                      <p class="mt-0.5 whitespace-pre-wrap text-slate-300">
+                        {draft.citations[detachedId]}
+                      </p>
+                    {/if}
+                  </div>
+                  <button
+                    type="button"
+                    onclick={() => removeDetachedCitation(detachedId)}
+                    class="rounded border border-amber-400/40 px-2 py-0.5 text-amber-100 hover:bg-amber-500/20"
+                  >
+                    Remove
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          </div>
+        {/if}
+
         {#if caseDetail.findings.length === 0}
           <p class="text-xs text-amber-300">Link at least one finding above before publishing.</p>
         {:else}
           <div class="space-y-2">
             {#each caseDetail.findings as f (f.id)}
               {@const checked = f.id in draft.citations}
+              {@const atCitationCap = !checked && checkedCitationCount >= MAX_CITATIONS}
               <div class="rounded border border-slate-800 bg-slate-900/60 p-3">
                 <label class="flex items-center gap-2 text-xs font-medium text-slate-200">
                   <input
                     type="checkbox"
                     {checked}
+                    disabled={atCitationCap}
                     onchange={(e) => toggleCitation(f.id, e.currentTarget.checked)}
                   />
                   <span>{f.source_label}: {f.summary.slice(0, 90)}</span>
@@ -488,6 +685,7 @@
                     rows="2"
                     required
                     maxlength="2000"
+                    aria-label={`Observation for ${f.source_label}`}
                     value={draft.citations[f.id]}
                     oninput={(e) => updateCitationObservation(f.id, e.currentTarget.value)}
                     placeholder="What does this finding support in your assessment?"
@@ -510,7 +708,7 @@
         </button>
         <button
           type="submit"
-          disabled={submitting}
+          disabled={submitting || !caseDetail.current_assignee_id || detachedCitationIds.length > 0}
           class="rounded-md bg-emerald-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
         >
           {submitting ? 'Publishing…' : 'Publish handoff'}
@@ -526,28 +724,111 @@
         {#each history as rev (rev.revision)}
           <li class="rounded-md border border-slate-800 bg-slate-950/50 p-3 text-xs">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <span class="font-semibold text-slate-200">
-                Rev {rev.revision} · {rev.author_name} → {rev.recipient_name}
-              </span>
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="font-semibold text-slate-200">
+                  Rev {rev.revision} · {rev.author_name} → {rev.recipient_name}
+                </span>
+                <span
+                  class="rounded-full border px-2 py-0.5 text-[11px] font-medium {handoffStateClasses(
+                    rev.state
+                  )}"
+                >
+                  {handoffStateLabel(rev.state)}
+                </span>
+                <span class="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 uppercase text-slate-300">
+                  {rev.confidence_level}
+                </span>
+              </div>
               <span class="text-slate-500">{new Date(rev.published_at).toLocaleString()}</span>
             </div>
-            <p class="mt-1 whitespace-pre-wrap text-slate-300">{rev.assessment}</p>
+            <p class="mt-1.5 whitespace-pre-wrap text-slate-300">{rev.assessment}</p>
             {#if rev.acknowledged_at}
               <p class="mt-1 text-emerald-300">
                 Acknowledged by {rev.acknowledged_by_name ?? rev.acknowledged_by} at
                 {new Date(rev.acknowledged_at).toLocaleString()}
               </p>
             {/if}
+
+            <details class="mt-2 rounded border border-slate-800/80 bg-slate-900/40 p-2.5">
+              <summary class="cursor-pointer select-none font-medium text-slate-300 hover:text-white">
+                Revision {rev.revision} details ({rev.citations.length} citations, {rev.open_questions.length} open questions)
+              </summary>
+              <div class="mt-2 space-y-2 text-slate-300">
+                <div>
+                  <span class="font-semibold text-slate-400">Confidence rationale:</span>
+                  <p class="mt-0.5 whitespace-pre-wrap">{rev.confidence_rationale}</p>
+                </div>
+                <div>
+                  <span class="font-semibold text-slate-400">Next action:</span>
+                  <p class="mt-0.5 whitespace-pre-wrap">{rev.next_action}</p>
+                </div>
+                {#if rev.open_questions.length > 0}
+                  <div>
+                    <span class="font-semibold text-slate-400">Open questions:</span>
+                    <ul class="mt-0.5 list-disc space-y-0.5 pl-5">
+                      {#each rev.open_questions as q, qIdx (qIdx)}
+                        <li class="whitespace-pre-wrap">{q}</li>
+                      {/each}
+                    </ul>
+                  </div>
+                {/if}
+                <div>
+                  <span class="font-semibold text-slate-400">Cited findings:</span>
+                  <ul class="mt-1 space-y-1.5">
+                    {#each rev.citations as citation (citation.finding_id)}
+                      <li class="rounded border border-slate-800 bg-slate-950/60 p-2">
+                        {#if citation.available}
+                          <div class="flex flex-wrap items-center gap-1.5 font-medium text-slate-200">
+                            <span>{citation.source_label}</span>
+                            {#if citation.cve_id}
+                              <span class="rounded bg-indigo-500/20 px-1 py-0.5 font-mono text-[11px] text-indigo-300">
+                                {citation.cve_id}
+                              </span>
+                            {/if}
+                          </div>
+                          {#if citation.source_reference}
+                            <p class="mt-0.5 text-slate-400">
+                              Ref:
+                              {#if isSafeHttpsUrl(citation.source_reference)}
+                                <a
+                                  href={citation.source_reference}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  class="text-sky-400 underline"
+                                >
+                                  {citation.source_reference}
+                                </a>
+                              {:else}
+                                <span>{citation.source_reference}</span>
+                              {/if}
+                            </p>
+                          {/if}
+                        {:else}
+                          <p class="italic text-amber-300">
+                            Cited finding unavailable (detached or inaccessible).
+                          </p>
+                        {/if}
+                        <p class="mt-1 whitespace-pre-wrap text-slate-200">
+                          <span class="font-semibold text-slate-400">Observation:</span>
+                          {citation.observation}
+                        </p>
+                      </li>
+                    {/each}
+                  </ul>
+                </div>
+              </div>
+            </details>
           </li>
         {/each}
       </ul>
       {#if nextBeforeRevision !== null}
         <button
           type="button"
+          disabled={loadingMoreHistory || loading}
           onclick={() => loadHandoffData(true)}
-          class="rounded border border-slate-700 px-3 py-1 text-xs text-slate-300 hover:bg-slate-800"
+          class="rounded border border-slate-700 px-3 py-1 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-50"
         >
-          Load older revisions
+          {loadingMoreHistory ? 'Loading older revisions…' : 'Load older revisions'}
         </button>
       {/if}
     </div>

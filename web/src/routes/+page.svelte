@@ -1,8 +1,10 @@
 <script lang="ts">
-  import { getContext } from 'svelte';
+  import { goto } from '$app/navigation';
+  import { getContext, tick } from 'svelte';
   import {
     ApiClientError,
     createCase,
+    isAbortError,
     listCases,
     type CaseListItem,
     type Priority,
@@ -21,60 +23,136 @@
   let cases = $state<CaseListItem[]>([]);
   let nextCursor = $state<string | null>(null);
   let loading = $state(false);
+  let loadingMore = $state(false);
   let error = $state<string | null>(null);
 
   let showCreateModal = $state(false);
   let newTitle = $state('');
   let newPriority = $state<Priority>('medium');
   let creating = $state(false);
+  let modalError = $state<string | null>(null);
+
+  let newCaseTriggerEl = $state<HTMLButtonElement | null>(null);
+  let titleInputEl = $state<HTMLInputElement | null>(null);
+
+  let queueRequestSeq = 0;
+  let queueAbortController: AbortController | null = null;
 
   async function loadQueue(append = false) {
     if (!sessionCtx.current) return;
-    loading = true;
+    if (append && (loadingMore || loading || !nextCursor)) return;
+
+    if (!append) {
+      queueAbortController?.abort();
+    }
+    const controller = new AbortController();
+    queueAbortController = controller;
+    const seq = ++queueRequestSeq;
+
+    if (append) {
+      loadingMore = true;
+    } else {
+      loading = true;
+    }
     error = null;
+
     try {
-      const res = await listCases({
-        assignee: assigneeFilter,
-        status: statusFilter || undefined,
-        cursor: append ? (nextCursor ?? undefined) : undefined
-      });
-      cases = append ? [...cases, ...res.items] : res.items;
+      const res = await listCases(
+        {
+          assignee: assigneeFilter,
+          status: statusFilter || undefined,
+          cursor: append ? (nextCursor ?? undefined) : undefined
+        },
+        { signal: controller.signal }
+      );
+      if (seq !== queueRequestSeq) return;
+      if (append) {
+        const seen = new Set(cases.map((c) => c.id));
+        const merged = [...cases];
+        for (const item of res.items) {
+          if (!seen.has(item.id)) {
+            seen.add(item.id);
+            merged.push(item);
+          }
+        }
+        cases = merged;
+      } else {
+        cases = res.items;
+      }
       nextCursor = res.next_cursor;
     } catch (err) {
+      if (isAbortError(err) || seq !== queueRequestSeq) return;
       error = err instanceof ApiClientError ? err.message : 'Failed to load cases';
     } finally {
-      loading = false;
+      if (seq === queueRequestSeq) {
+        loading = false;
+        loadingMore = false;
+      }
     }
   }
 
   $effect(() => {
-    // Re-run whenever session or filters change
     const _session = sessionCtx.current;
     const _assignee = assigneeFilter;
     const _status = statusFilter;
-    if (_session) {
-      void loadQueue(false);
+    if (!_session) {
+      queueAbortController?.abort();
+      cases = [];
+      nextCursor = null;
+      loading = false;
+      loadingMore = false;
+      return;
     }
+    void loadQueue(false);
+    return () => {
+      queueAbortController?.abort();
+    };
   });
+
+  async function openCreateModal() {
+    modalError = null;
+    showCreateModal = true;
+    await tick();
+    titleInputEl?.focus();
+  }
+
+  function closeCreateModal() {
+    showCreateModal = false;
+    modalError = null;
+    newCaseTriggerEl?.focus();
+  }
+
+  function handleWindowKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape' && showCreateModal && !creating) {
+      e.preventDefault();
+      closeCreateModal();
+    }
+  }
 
   async function handleCreateCase(e: SubmitEvent) {
     e.preventDefault();
-    if (!newTitle.trim()) return;
+    const trimmedTitle = newTitle.trim();
+    if (!trimmedTitle) {
+      modalError = 'Title is required.';
+      return;
+    }
     creating = true;
-    error = null;
+    modalError = null;
     try {
-      const created = await createCase({ title: newTitle.trim(), priority: newPriority });
+      const created = await createCase({ title: trimmedTitle, priority: newPriority });
       newTitle = '';
       newPriority = 'medium';
       showCreateModal = false;
-      window.location.href = `/cases/${created.id}`;
+      await goto(`/cases/${encodeURIComponent(created.id)}`);
     } catch (err) {
-      error = err instanceof ApiClientError ? err.message : 'Failed to create case';
+      modalError = err instanceof ApiClientError ? err.message : 'Failed to create case';
     } finally {
       creating = false;
     }
   }
 </script>
+
+<svelte:window onkeydown={handleWindowKeydown} />
 
 {#if sessionCtx.loading}
   <p class="text-sm text-slate-400">Loading workspace…</p>
@@ -87,6 +165,7 @@
     </p>
     <a
       href="/api/auth/login"
+      data-sveltekit-reload
       class="mt-6 inline-block rounded-md bg-emerald-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-emerald-500"
     >
       Sign in with OIDC
@@ -102,7 +181,8 @@
       {#if sessionCtx.current.role === 'analyst'}
         <button
           type="button"
-          onclick={() => (showCreateModal = true)}
+          bind:this={newCaseTriggerEl}
+          onclick={openCreateModal}
           class="rounded-md bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-500"
         >
           New case
@@ -111,9 +191,14 @@
     </div>
 
     <div class="flex flex-wrap items-center gap-3 rounded-lg border border-slate-800 bg-slate-900/60 p-3">
-      <div class="flex items-center gap-1 rounded-md bg-slate-950 p-1 text-xs">
+      <div
+        role="group"
+        aria-label="Case assignee filter"
+        class="flex items-center gap-1 rounded-md bg-slate-950 p-1 text-xs"
+      >
         <button
           type="button"
+          aria-pressed={assigneeFilter === 'me'}
           onclick={() => (assigneeFilter = 'me')}
           class="rounded px-3 py-1.5 font-medium transition {assigneeFilter === 'me'
             ? 'bg-slate-800 text-white'
@@ -123,6 +208,7 @@
         </button>
         <button
           type="button"
+          aria-pressed={assigneeFilter === 'all'}
           onclick={() => (assigneeFilter = 'all')}
           class="rounded px-3 py-1.5 font-medium transition {assigneeFilter === 'all'
             ? 'bg-slate-800 text-white'
@@ -132,6 +218,7 @@
         </button>
         <button
           type="button"
+          aria-pressed={assigneeFilter === 'unassigned'}
           onclick={() => (assigneeFilter = 'unassigned')}
           class="rounded px-3 py-1.5 font-medium transition {assigneeFilter === 'unassigned'
             ? 'bg-slate-800 text-white'
@@ -156,7 +243,10 @@
     </div>
 
     {#if error}
-      <div class="rounded-md border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
+      <div
+        role="alert"
+        class="rounded-md border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200"
+      >
         {error}
       </div>
     {/if}
@@ -171,7 +261,7 @@
           {#each cases as item (item.id)}
             <li>
               <a
-                href={`/cases/${item.id}`}
+                href={`/cases/${encodeURIComponent(item.id)}`}
                 class="flex flex-wrap items-center justify-between gap-4 px-5 py-4 transition hover:bg-slate-800/40"
               >
                 <div class="min-w-0 flex-1 space-y-1">
@@ -216,11 +306,11 @@
       <div class="flex justify-center">
         <button
           type="button"
-          disabled={loading}
+          disabled={loading || loadingMore}
           onclick={() => loadQueue(true)}
           class="rounded-md border border-slate-700 bg-slate-900 px-4 py-2 text-sm text-slate-200 hover:bg-slate-800 disabled:opacity-50"
         >
-          {loading ? 'Loading…' : 'Load more'}
+          {loadingMore ? 'Loading…' : 'Load more'}
         </button>
       </div>
     {/if}
@@ -228,13 +318,29 @@
 
   {#if showCreateModal}
     <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-      <div class="w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 p-6 shadow-xl">
-        <h2 class="text-lg font-semibold text-white">Create SOC Case</h2>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="create-case-title"
+        class="w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 p-6 shadow-xl"
+      >
+        <h2 id="create-case-title" class="text-lg font-semibold text-white">Create SOC Case</h2>
+
+        {#if modalError}
+          <div
+            role="alert"
+            class="mt-3 rounded-md border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200"
+          >
+            {modalError}
+          </div>
+        {/if}
+
         <form onsubmit={handleCreateCase} class="mt-4 space-y-4">
           <div>
             <label for="case-title" class="block text-xs font-medium text-slate-300">Title</label>
             <input
               id="case-title"
+              bind:this={titleInputEl}
               type="text"
               required
               maxlength="200"
@@ -259,8 +365,9 @@
           <div class="flex justify-end gap-2 pt-2">
             <button
               type="button"
-              onclick={() => (showCreateModal = false)}
-              class="rounded-md border border-slate-700 px-3 py-1.5 text-sm text-slate-300 hover:bg-slate-800"
+              disabled={creating}
+              onclick={closeCreateModal}
+              class="rounded-md border border-slate-700 px-3 py-1.5 text-sm text-slate-300 hover:bg-slate-800 disabled:opacity-50"
             >
               Cancel
             </button>

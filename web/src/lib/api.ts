@@ -143,6 +143,20 @@ export class ApiClientError extends Error {
   }
 }
 
+export function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === 'AbortError') ||
+    (typeof err === 'object' && err !== null && 'name' in err && (err as { name?: string }).name === 'AbortError')
+  );
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isValidUuid(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  return UUID_PATTERN.test(raw);
+}
+
 export function mintRequestId(): string {
   return crypto.randomUUID();
 }
@@ -158,6 +172,7 @@ export function isSafeHttpsUrl(raw: string | null | undefined): boolean {
 }
 
 let cachedCsrfToken: string | null = null;
+let unauthorizedHandler: (() => void) | null = null;
 
 export function setCsrfToken(token: string | null): void {
   cachedCsrfToken = token;
@@ -167,6 +182,22 @@ export function getCsrfToken(): string | null {
   return cachedCsrfToken;
 }
 
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
+export interface RequestOptions {
+  fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
+}
+
+function resolveRequestOptions(arg?: typeof fetch | RequestOptions): RequestOptions {
+  if (typeof arg === 'function') {
+    return { fetchImpl: arg };
+  }
+  return arg ?? {};
+}
+
 async function apiRequest<T>(
   path: string,
   options: {
@@ -174,6 +205,7 @@ async function apiRequest<T>(
     body?: unknown;
     csrfToken?: string | null;
     fetchImpl?: typeof fetch;
+    signal?: AbortSignal;
   } = {}
 ): Promise<T> {
   const method = options.method ?? 'GET';
@@ -197,7 +229,8 @@ async function apiRequest<T>(
     method,
     credentials: 'same-origin',
     headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    signal: options.signal
   });
 
   if (!res.ok) {
@@ -210,6 +243,10 @@ async function apiRequest<T>(
     } catch {
       // non-JSON error body
     }
+    if (res.status === 401) {
+      setCsrfToken(null);
+      unauthorizedHandler?.();
+    }
     throw new ApiClientError(res.status, code, detail);
   }
 
@@ -220,9 +257,12 @@ async function apiRequest<T>(
   return (await res.json()) as T;
 }
 
-export async function fetchSession(fetchImpl?: typeof fetch): Promise<SessionInfo | null> {
+export async function fetchSession(
+  opts?: typeof fetch | RequestOptions
+): Promise<SessionInfo | null> {
+  const { fetchImpl, signal } = resolveRequestOptions(opts);
   try {
-    const session = await apiRequest<SessionInfo>('/api/session', { fetchImpl });
+    const session = await apiRequest<SessionInfo>('/api/session', { fetchImpl, signal });
     setCsrfToken(session.csrf_token);
     return session;
   } catch (err) {
@@ -234,9 +274,19 @@ export async function fetchSession(fetchImpl?: typeof fetch): Promise<SessionInf
   }
 }
 
-export async function logout(fetchImpl?: typeof fetch): Promise<void> {
-  await apiRequest<void>('/api/auth/logout', { method: 'POST', fetchImpl });
-  setCsrfToken(null);
+export async function logout(opts?: typeof fetch | RequestOptions): Promise<void> {
+  const { fetchImpl, signal } = resolveRequestOptions(opts);
+  try {
+    await apiRequest<void>('/api/auth/logout', { method: 'POST', fetchImpl, signal });
+  } catch (err) {
+    if (err instanceof ApiClientError && err.status === 401) {
+      // Session already expired/revoked on server; local cleanup still completes cleanly.
+      return;
+    }
+    throw err;
+  } finally {
+    setCsrfToken(null);
+  }
 }
 
 export async function listCases(
@@ -246,51 +296,76 @@ export async function listCases(
     cursor?: string;
     limit?: number;
   } = {},
-  fetchImpl?: typeof fetch
+  opts?: typeof fetch | RequestOptions
 ): Promise<ListCasesResponse> {
+  const { fetchImpl, signal } = resolveRequestOptions(opts);
   const qs = new URLSearchParams();
   if (params.assignee) qs.set('assignee', params.assignee);
   if (params.status) qs.set('status', params.status);
   if (params.cursor) qs.set('cursor', params.cursor);
   if (params.limit) qs.set('limit', String(params.limit));
   const suffix = qs.toString() ? `?${qs.toString()}` : '';
-  return apiRequest<ListCasesResponse>(`/api/cases${suffix}`, { fetchImpl });
+  return apiRequest<ListCasesResponse>(`/api/cases${suffix}`, { fetchImpl, signal });
 }
 
 export async function createCase(
   payload: { title: string; priority: Priority },
-  fetchImpl?: typeof fetch
+  opts?: typeof fetch | RequestOptions
 ): Promise<CaseListItem> {
-  return apiRequest<CaseListItem>('/api/cases', { method: 'POST', body: payload, fetchImpl });
+  const { fetchImpl, signal } = resolveRequestOptions(opts);
+  return apiRequest<CaseListItem>('/api/cases', {
+    method: 'POST',
+    body: payload,
+    fetchImpl,
+    signal
+  });
 }
 
-export async function getCase(id: string, fetchImpl?: typeof fetch): Promise<CaseDetailResponse> {
-  return apiRequest<CaseDetailResponse>(`/api/cases/${id}`, { fetchImpl });
+export async function getCase(
+  id: string,
+  opts?: typeof fetch | RequestOptions
+): Promise<CaseDetailResponse> {
+  const { fetchImpl, signal } = resolveRequestOptions(opts);
+  return apiRequest<CaseDetailResponse>(`/api/cases/${encodeURIComponent(id)}`, {
+    fetchImpl,
+    signal
+  });
 }
 
 export async function updateCaseStatus(
   id: string,
   status: CaseStatus,
-  fetchImpl?: typeof fetch
+  opts?: typeof fetch | RequestOptions
 ): Promise<{ id: string; status: CaseStatus; updated_at: string }> {
-  return apiRequest(`/api/cases/${id}`, { method: 'PATCH', body: { status }, fetchImpl });
+  const { fetchImpl, signal } = resolveRequestOptions(opts);
+  return apiRequest(`/api/cases/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: { status },
+    fetchImpl,
+    signal
+  });
 }
 
 export async function updateAssignee(
   id: string,
   assigneeId: string | null,
   expectedAssigneeId: string | null,
-  fetchImpl?: typeof fetch
+  opts?: typeof fetch | RequestOptions
 ): Promise<{ id: string; current_assignee_id: string | null; updated_at: string }> {
-  return apiRequest(`/api/cases/${id}/assignee`, {
+  const { fetchImpl, signal } = resolveRequestOptions(opts);
+  return apiRequest(`/api/cases/${encodeURIComponent(id)}/assignee`, {
     method: 'PATCH',
     body: { assignee_id: assigneeId, expected_assignee_id: expectedAssigneeId },
-    fetchImpl
+    fetchImpl,
+    signal
   });
 }
 
-export async function listFindings(fetchImpl?: typeof fetch): Promise<FindingView[]> {
-  return apiRequest<FindingView[]>('/api/findings', { fetchImpl });
+export async function listFindings(
+  opts?: typeof fetch | RequestOptions
+): Promise<FindingView[]> {
+  const { fetchImpl, signal } = resolveRequestOptions(opts);
+  return apiRequest<FindingView[]>('/api/findings', { fetchImpl, signal });
 }
 
 export async function createFinding(
@@ -301,65 +376,95 @@ export async function createFinding(
     source_reference?: string | null;
     cve_id?: string | null;
   },
-  fetchImpl?: typeof fetch
+  opts?: typeof fetch | RequestOptions
 ): Promise<FindingView> {
-  return apiRequest<FindingView>('/api/findings', { method: 'POST', body: payload, fetchImpl });
+  const { fetchImpl, signal } = resolveRequestOptions(opts);
+  return apiRequest<FindingView>('/api/findings', {
+    method: 'POST',
+    body: payload,
+    fetchImpl,
+    signal
+  });
 }
 
 export async function linkFinding(
   caseId: string,
   findingId: string,
-  fetchImpl?: typeof fetch
+  opts?: typeof fetch | RequestOptions
 ): Promise<void> {
-  await apiRequest(`/api/cases/${caseId}/findings/${findingId}`, { method: 'PUT', fetchImpl });
+  const { fetchImpl, signal } = resolveRequestOptions(opts);
+  await apiRequest(
+    `/api/cases/${encodeURIComponent(caseId)}/findings/${encodeURIComponent(findingId)}`,
+    { method: 'PUT', fetchImpl, signal }
+  );
 }
 
 export async function detachFinding(
   caseId: string,
   findingId: string,
-  fetchImpl?: typeof fetch
+  opts?: typeof fetch | RequestOptions
 ): Promise<void> {
-  await apiRequest(`/api/cases/${caseId}/findings/${findingId}`, { method: 'DELETE', fetchImpl });
+  const { fetchImpl, signal } = resolveRequestOptions(opts);
+  await apiRequest(
+    `/api/cases/${encodeURIComponent(caseId)}/findings/${encodeURIComponent(findingId)}`,
+    { method: 'DELETE', fetchImpl, signal }
+  );
 }
 
 export async function getCurrentHandoff(
   caseId: string,
-  fetchImpl?: typeof fetch
+  opts?: typeof fetch | RequestOptions
 ): Promise<HandoffRevisionView | null> {
-  return apiRequest<HandoffRevisionView | null>(`/api/cases/${caseId}/handoff`, { fetchImpl });
+  const { fetchImpl, signal } = resolveRequestOptions(opts);
+  return apiRequest<HandoffRevisionView | null>(
+    `/api/cases/${encodeURIComponent(caseId)}/handoff`,
+    { fetchImpl, signal }
+  );
 }
 
 export async function getHandoffHistory(
   caseId: string,
   beforeRevision?: number,
-  fetchImpl?: typeof fetch
+  opts?: typeof fetch | RequestOptions
 ): Promise<HandoffHistoryResponse> {
-  const qs = beforeRevision ? `?before_revision=${beforeRevision}` : '';
-  return apiRequest<HandoffHistoryResponse>(`/api/cases/${caseId}/handoff/history${qs}`, {
-    fetchImpl
-  });
+  const { fetchImpl, signal } = resolveRequestOptions(opts);
+  const qs = new URLSearchParams();
+  if (beforeRevision !== undefined) {
+    qs.set('before_revision', String(beforeRevision));
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiRequest<HandoffHistoryResponse>(
+    `/api/cases/${encodeURIComponent(caseId)}/handoff/history${suffix}`,
+    { fetchImpl, signal }
+  );
 }
 
 export async function publishHandoff(
   caseId: string,
   payload: PublishHandoffPayload,
-  fetchImpl?: typeof fetch
+  opts?: typeof fetch | RequestOptions
 ): Promise<HandoffRevisionView> {
-  return apiRequest<HandoffRevisionView>(`/api/cases/${caseId}/handoff`, {
-    method: 'POST',
-    body: payload,
-    fetchImpl
-  });
+  const { fetchImpl, signal } = resolveRequestOptions(opts);
+  return apiRequest<HandoffRevisionView>(
+    `/api/cases/${encodeURIComponent(caseId)}/handoff`,
+    {
+      method: 'POST',
+      body: payload,
+      fetchImpl,
+      signal
+    }
+  );
 }
 
 export async function acknowledgeHandoff(
   caseId: string,
   revision: number,
-  fetchImpl?: typeof fetch
+  opts?: typeof fetch | RequestOptions
 ): Promise<AcknowledgmentResponse> {
+  const { fetchImpl, signal } = resolveRequestOptions(opts);
   return apiRequest<AcknowledgmentResponse>(
-    `/api/cases/${caseId}/handoff/${revision}/acknowledgment`,
-    { method: 'PUT', fetchImpl }
+    `/api/cases/${encodeURIComponent(caseId)}/handoff/${encodeURIComponent(String(revision))}/acknowledgment`,
+    { method: 'PUT', fetchImpl, signal }
   );
 }
 
@@ -399,6 +504,33 @@ export interface NeonCritiqueView {
   suggested_corrections: string[];
 }
 
+export interface EnrichmentClaimView {
+  claim: string;
+  source_id: string;
+  retrieved_at: string;
+}
+
+export interface EnrichmentDisagreementView {
+  reason: string;
+  source_ids: string[];
+}
+
+export interface InvestigationEnrichmentView {
+  cve_id?: string | null;
+  kev_status?: 'listed' | 'not_listed_as_of_check' | 'unverified';
+  kev_checked_at?: string | null;
+  kev_date_added?: string | null;
+  kev_due_date?: string | null;
+  kev_source_url?: string | null;
+  affected_versions?: EnrichmentClaimView[];
+  fixed_versions?: EnrichmentClaimView[];
+  vendor_mitigation?: EnrichmentClaimView[];
+  disagreements?: EnrichmentDisagreementView[];
+  finding_map?: Record<string, string>;
+  source_count?: number;
+  local_exploitation_note?: string;
+}
+
 export interface InvestigationRunView {
   id: string;
   case_id: string;
@@ -410,14 +542,7 @@ export interface InvestigationRunView {
   request_deeper_review: boolean;
   status: 'queued' | 'running' | 'complete' | 'needs_review' | 'failed';
   stage: string;
-  enrichment: {
-    cve_id?: string | null;
-    kev_status?: 'listed' | 'not_listed_as_of_check' | 'unverified';
-    kev_checked_at?: string;
-    kev_date_added?: string | null;
-    source_count?: number;
-    local_exploitation_note?: string;
-  } | null;
+  enrichment: InvestigationEnrichmentView | null;
   draft: SlmDraftView | null;
   review_recommendation: 'show_draft' | 'request_deeper_review' | 'insufficient_evidence' | null;
   critique: NeonCritiqueView | null;
@@ -471,7 +596,10 @@ export function buildPublicQueryPreview(inputs: StructuredQueryInputs): string |
   const prod = inputs.product_slug?.trim() || null;
 
   const prodObj = prod ? INVESTIGATION_PRODUCTS.find((p) => p.slug === prod) : undefined;
+  if (prod && !prodObj) return null;
+
   const topicObj = topic ? INVESTIGATION_TOPICS.find((t) => t.id === topic) : undefined;
+  if (topic && !topicObj) return null;
 
   if (cve) {
     if (!/^CVE-\d{4}-\d{4,}$/.test(cve)) return null;
@@ -489,19 +617,25 @@ export function buildPublicQueryPreview(inputs: StructuredQueryInputs): string |
 
 export async function listInvestigations(
   caseId: string,
-  fetchImpl?: typeof fetch
+  opts?: typeof fetch | RequestOptions
 ): Promise<InvestigationRunView[]> {
-  return apiRequest<InvestigationRunView[]>(`/api/cases/${caseId}/investigations`, { fetchImpl });
+  const { fetchImpl, signal } = resolveRequestOptions(opts);
+  return apiRequest<InvestigationRunView[]>(
+    `/api/cases/${encodeURIComponent(caseId)}/investigations`,
+    { fetchImpl, signal }
+  );
 }
 
 export async function getInvestigation(
   caseId: string,
   runId: string,
-  fetchImpl?: typeof fetch
+  opts?: typeof fetch | RequestOptions
 ): Promise<InvestigationRunView> {
-  return apiRequest<InvestigationRunView>(`/api/cases/${caseId}/investigations/${runId}`, {
-    fetchImpl
-  });
+  const { fetchImpl, signal } = resolveRequestOptions(opts);
+  return apiRequest<InvestigationRunView>(
+    `/api/cases/${encodeURIComponent(caseId)}/investigations/${encodeURIComponent(runId)}`,
+    { fetchImpl, signal }
+  );
 }
 
 export async function startInvestigation(
@@ -513,11 +647,13 @@ export async function startInvestigation(
     approved_query: string;
     request_deeper_review: boolean;
   },
-  fetchImpl?: typeof fetch
+  opts?: typeof fetch | RequestOptions
 ): Promise<{ run_id: string; status: string; approved_query: string }> {
-  return apiRequest(`/api/cases/${caseId}/investigations`, {
+  const { fetchImpl, signal } = resolveRequestOptions(opts);
+  return apiRequest(`/api/cases/${encodeURIComponent(caseId)}/investigations`, {
     method: 'POST',
     body: payload,
-    fetchImpl
+    fetchImpl,
+    signal
   });
 }

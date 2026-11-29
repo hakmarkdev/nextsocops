@@ -1,7 +1,8 @@
 <script lang="ts">
   import '../styles.css';
+  import { goto } from '$app/navigation';
   import { onMount, setContext, type Snippet } from 'svelte';
-  import { fetchSession, logout, type SessionInfo } from '$lib/api';
+  import { fetchSession, logout, setUnauthorizedHandler, type SessionInfo } from '$lib/api';
 
   let { children }: { children: Snippet } = $props();
 
@@ -18,21 +19,37 @@
     }
   });
 
-  onMount(async () => {
-    try {
-      session = await fetchSession();
-    } catch (err) {
-      sessionError = err instanceof Error ? err.message : 'Failed to load session';
-    } finally {
-      loadingSession = false;
-    }
+  onMount(() => {
+    setUnauthorizedHandler(() => {
+      session = null;
+    });
+
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        session = await fetchSession({ signal: controller.signal });
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        sessionError = err instanceof Error ? err.message : 'Failed to load session';
+      } finally {
+        if (!controller.signal.aborted) {
+          loadingSession = false;
+        }
+      }
+    })();
+
+    return () => {
+      controller.abort();
+      setUnauthorizedHandler(null);
+    };
   });
 
   async function handleLogout() {
+    sessionError = null;
     try {
       await logout();
       session = null;
-      window.location.href = '/';
+      await goto('/');
     } catch (err) {
       sessionError = err instanceof Error ? err.message : 'Logout failed';
     }
@@ -47,7 +64,7 @@
           <span class="inline-block h-2.5 w-2.5 rounded-full bg-emerald-400"></span>
           <span>NextSOCOps</span>
         </a>
-        <nav class="flex items-center gap-4 text-sm text-slate-300">
+        <nav aria-label="Primary" class="flex items-center gap-4 text-sm text-slate-300">
           <a href="/" class="hover:text-white">Case Queue</a>
         </nav>
       </div>
@@ -71,6 +88,7 @@
         {:else}
           <a
             href="/api/auth/login"
+            data-sveltekit-reload
             class="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500"
           >
             Sign in with OIDC
@@ -82,7 +100,10 @@
 
   <main class="mx-auto max-w-6xl px-4 py-6">
     {#if sessionError}
-      <div class="mb-4 rounded-md border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
+      <div
+        role="alert"
+        class="mb-4 rounded-md border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200"
+      >
         {sessionError}
       </div>
     {/if}

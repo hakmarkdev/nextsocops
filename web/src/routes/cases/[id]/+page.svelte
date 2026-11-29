@@ -6,24 +6,46 @@
     createFinding,
     detachFinding,
     getCase,
+    isAbortError,
     isSafeHttpsUrl,
+    isValidUuid,
     linkFinding,
     listFindings,
     updateAssignee,
     updateCaseStatus,
     type CaseDetailResponse,
     type FindingView,
+    type InvestigationRunView,
     type SessionInfo
   } from '$lib/api';
-  import { priorityClasses } from '$lib/handoff-utils';
+  import {
+    buildHandoffDraftFromInvestigation,
+    isValidCveId,
+    MAX_TEXT_LENGTH,
+    priorityClasses,
+    type HandoffDraft
+  } from '$lib/handoff-utils';
   import HandoffPanel from '$lib/HandoffPanel.svelte';
   import InvestigationPanel from '$lib/InvestigationPanel.svelte';
 
   const sessionCtx = getContext<{ current: SessionInfo | null; loading: boolean }>('session');
 
+  function formatUtcDateTimeLocal(date: Date): string {
+    return date.toISOString().slice(0, 16);
+  }
+
+  function parseUtcDateTimeLocal(value: string): string | null {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const isoCandidate = trimmed.endsWith('Z') ? trimmed : `${trimmed}:00Z`;
+    const parsed = new Date(isoCandidate);
+    if (Number.isNaN(parsed.getTime())) return null;
+    return parsed.toISOString();
+  }
+
   let caseDetail = $state<CaseDetailResponse | null>(null);
   let allFindings = $state<FindingView[]>([]);
-  let loading = $state(true);
+  let loading = $state(false);
   let error = $state<string | null>(null);
   let notice = $state<string | null>(null);
 
@@ -33,14 +55,25 @@
   // Create finding form
   let showNewFinding = $state(false);
   let fSourceLabel = $state('');
+  let fObservedAt = $state(formatUtcDateTimeLocal(new Date()));
   let fSummary = $state('');
   let fSourceRef = $state('');
   let fCveId = $state('');
   let saving = $state(false);
 
+  // Investigation -> Handoff editable draft import
+  let pendingHandoffImport = $state<{ id: number; draft: HandoffDraft } | null>(null);
+  let importCounter = 0;
+
   let caseId = $derived(page.params.id ?? '');
   let isAnalyst = $derived(sessionCtx.current?.role === 'analyst');
   let isOpen = $derived(caseDetail?.status === 'open');
+
+  let activeMembers = $derived(caseDetail ? caseDetail.team_members.filter((m) => m.active) : []);
+  let currentAssigneeIsInactive = $derived.by(() => {
+    if (!caseDetail?.current_assignee_id) return false;
+    return !activeMembers.some((m) => m.id === caseDetail?.current_assignee_id);
+  });
 
   let unlinkedFindings = $derived.by(() => {
     if (!caseDetail) return [];
@@ -48,29 +81,98 @@
     return allFindings.filter((f) => !linkedIds.has(f.id));
   });
 
-  async function refreshCase() {
-    if (!caseId || !sessionCtx.current) return;
+  let caseRequestSeq = 0;
+  let caseAbortController: AbortController | null = null;
+
+  async function refreshCase(preserveError = false) {
+    const targetId = caseId;
+    if (!targetId || !sessionCtx.current) {
+      loading = false;
+      return;
+    }
+    if (!isValidUuid(targetId)) {
+      caseDetail = null;
+      allFindings = [];
+      loading = false;
+      error = 'Invalid case ID format.';
+      return;
+    }
+
+    caseAbortController?.abort();
+    const controller = new AbortController();
+    caseAbortController = controller;
+    const seq = ++caseRequestSeq;
+
     loading = true;
-    error = null;
+    if (!preserveError) {
+      error = null;
+    }
+
     try {
-      const [detail, teamFindings] = await Promise.all([getCase(caseId), listFindings()]);
+      const [detail, teamFindings] = await Promise.all([
+        getCase(targetId, { signal: controller.signal }),
+        listFindings({ signal: controller.signal })
+      ]);
+      if (seq !== caseRequestSeq) return;
       caseDetail = detail;
       allFindings = teamFindings;
       selectedAssignee = detail.current_assignee_id ?? '';
     } catch (err) {
-      error = err instanceof ApiClientError ? err.message : 'Failed to load case';
+      if (isAbortError(err) || seq !== caseRequestSeq) return;
+      if (!preserveError) {
+        error = err instanceof ApiClientError ? err.message : 'Failed to load case';
+      }
     } finally {
-      loading = false;
+      if (seq === caseRequestSeq) {
+        loading = false;
+      }
     }
   }
 
   $effect(() => {
     const _session = sessionCtx.current;
     const _id = caseId;
-    if (_session && _id) {
-      void refreshCase();
+
+    caseAbortController?.abort();
+    caseDetail = null;
+    allFindings = [];
+    selectedAssignee = '';
+    selectedExistingFinding = '';
+    showNewFinding = false;
+    pendingHandoffImport = null;
+    notice = null;
+    error = null;
+
+    if (!_session) {
+      loading = false;
+      return;
     }
+
+    if (!_id || !isValidUuid(_id)) {
+      loading = false;
+      error = 'Invalid case ID format.';
+      return;
+    }
+
+    void refreshCase();
+
+    return () => {
+      caseAbortController?.abort();
+    };
   });
+
+  function toggleNewFindingForm() {
+    showNewFinding = !showNewFinding;
+    if (showNewFinding) {
+      fObservedAt = formatUtcDateTimeLocal(new Date());
+    }
+  }
+
+  function handleUseInvestigationDraft(run: InvestigationRunView) {
+    if (!caseDetail || !run.draft) return;
+    const prefilled = buildHandoffDraftFromInvestigation(run, caseDetail.findings);
+    pendingHandoffImport = { id: ++importCounter, draft: prefilled };
+  }
 
   async function handleAssigneeChange() {
     if (!caseDetail) return;
@@ -84,7 +186,7 @@
       await refreshCase();
     } catch (err) {
       error = err instanceof ApiClientError ? err.message : 'Failed to update assignee';
-      await refreshCase();
+      await refreshCase(true);
     } finally {
       saving = false;
     }
@@ -110,19 +212,48 @@
   async function handleCreateAndLinkFinding(e: SubmitEvent) {
     e.preventDefault();
     if (!caseDetail) return;
-    saving = true;
     error = null;
     notice = null;
+
+    const trimmedSourceLabel = fSourceLabel.trim();
+    const trimmedSummary = fSummary.trim();
+    const trimmedSourceRef = fSourceRef.trim();
+    const trimmedCve = fCveId.trim();
+
+    if (!trimmedSourceLabel || trimmedSourceLabel.length > 120) {
+      error = 'Source label is required (max 120 characters).';
+      return;
+    }
+    if (!trimmedSummary || trimmedSummary.length > MAX_TEXT_LENGTH) {
+      error = `Summary is required (max ${MAX_TEXT_LENGTH} characters).`;
+      return;
+    }
+    if (trimmedSourceRef.length > 500) {
+      error = 'Source reference must be at most 500 characters.';
+      return;
+    }
+    if (trimmedCve && !isValidCveId(trimmedCve)) {
+      error = 'Public CVE ID must match CVE-YYYY-NNNN (e.g., CVE-2024-6387).';
+      return;
+    }
+    const observedIso = parseUtcDateTimeLocal(fObservedAt);
+    if (!observedIso) {
+      error = 'Observed at (UTC) must be a valid timestamp.';
+      return;
+    }
+
+    saving = true;
     try {
       const created = await createFinding({
-        source_label: fSourceLabel.trim(),
-        observed_at: new Date().toISOString(),
-        summary: fSummary.trim(),
-        source_reference: fSourceRef.trim() || null,
-        cve_id: fCveId.trim() || null
+        source_label: trimmedSourceLabel,
+        observed_at: observedIso,
+        summary: trimmedSummary,
+        source_reference: trimmedSourceRef || null,
+        cve_id: trimmedCve || null
       });
       await linkFinding(caseDetail.id, created.id);
       fSourceLabel = '';
+      fObservedAt = formatUtcDateTimeLocal(new Date());
       fSummary = '';
       fSourceRef = '';
       fCveId = '';
@@ -140,6 +271,7 @@
     if (!caseDetail || !selectedExistingFinding) return;
     saving = true;
     error = null;
+    notice = null;
     try {
       await linkFinding(caseDetail.id, selectedExistingFinding);
       selectedExistingFinding = '';
@@ -156,6 +288,7 @@
     if (!caseDetail) return;
     saving = true;
     error = null;
+    notice = null;
     try {
       await detachFinding(caseDetail.id, findingId);
       notice = 'Finding detached.';
@@ -168,14 +301,21 @@
   }
 </script>
 
-{#if sessionCtx.loading || (loading && !caseDetail)}
+{#if sessionCtx.loading}
   <p class="text-sm text-slate-400">Loading case…</p>
 {:else if !sessionCtx.current}
   <p class="text-sm text-slate-400">
-    Please <a href="/api/auth/login" class="text-emerald-400 underline">sign in</a> to view this case.
+    Please
+    <a href="/api/auth/login" data-sveltekit-reload class="text-emerald-400 underline">sign in</a>
+    to view this case.
   </p>
+{:else if loading && !caseDetail}
+  <p class="text-sm text-slate-400">Loading case…</p>
 {:else if !caseDetail}
-  <div class="rounded-md border border-rose-500/40 bg-rose-500/10 p-4 text-sm text-rose-200">
+  <div
+    role="alert"
+    class="rounded-md border border-rose-500/40 bg-rose-500/10 p-4 text-sm text-rose-200"
+  >
     {error ?? 'Case not found.'}
   </div>
 {:else}
@@ -197,8 +337,12 @@
           <h1 class="text-xl font-semibold text-white">{caseDetail.title}</h1>
         </div>
         <p class="text-xs text-slate-400">
-          Case ID: <code class="text-slate-300">{caseDetail.id}</code> · Updated
-          {new Date(caseDetail.updated_at).toLocaleString()}
+          Case ID: <code class="text-slate-300">{caseDetail.id}</code> · Assignee:
+          <span class="text-slate-200">
+            {caseDetail.current_assignee_name ?? 'Unassigned'}{#if currentAssigneeIsInactive}
+              {' '}(inactive){/if}
+          </span>
+          · Updated {new Date(caseDetail.updated_at).toLocaleString()}
         </p>
       </div>
 
@@ -213,7 +357,12 @@
               class="rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 disabled:opacity-50"
             >
               <option value="">Unassigned</option>
-              {#each caseDetail.team_members.filter((m) => m.active) as member (member.id)}
+              {#if currentAssigneeIsInactive && caseDetail.current_assignee_id}
+                <option value={caseDetail.current_assignee_id} disabled>
+                  {caseDetail.current_assignee_name ?? caseDetail.current_assignee_id} (inactive)
+                </option>
+              {/if}
+              {#each activeMembers as member (member.id)}
                 <option value={member.id}>{member.display_name} ({member.role})</option>
               {/each}
             </select>
@@ -239,12 +388,18 @@
     </div>
 
     {#if error}
-      <div class="rounded-md border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
+      <div
+        role="alert"
+        class="rounded-md border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200"
+      >
         {error}
       </div>
     {/if}
     {#if notice}
-      <div class="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-200">
+      <div
+        role="status"
+        class="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-200"
+      >
         {notice}
       </div>
     {/if}
@@ -258,6 +413,7 @@
           <div class="flex flex-wrap items-center gap-2">
             {#if unlinkedFindings.length > 0}
               <select
+                aria-label="Link existing team finding"
                 bind:value={selectedExistingFinding}
                 class="max-w-xs rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200"
               >
@@ -277,7 +433,7 @@
             {/if}
             <button
               type="button"
-              onclick={() => (showNewFinding = !showNewFinding)}
+              onclick={toggleNewFindingForm}
               class="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500"
             >
               {showNewFinding ? 'Cancel' : 'Add finding'}
@@ -291,7 +447,7 @@
           onsubmit={handleCreateAndLinkFinding}
           class="space-y-3 rounded-lg border border-slate-800 bg-slate-950/70 p-4"
         >
-          <div class="grid gap-3 sm:grid-cols-2">
+          <div class="grid gap-3 sm:grid-cols-3">
             <div>
               <label for="f-source" class="block text-xs text-slate-300">Source label</label>
               <input
@@ -305,10 +461,22 @@
               />
             </div>
             <div>
+              <label for="f-observed-at" class="block text-xs text-slate-300">Observed at (UTC)</label>
+              <input
+                id="f-observed-at"
+                type="datetime-local"
+                required
+                bind:value={fObservedAt}
+                class="mt-1 w-full rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-white"
+              />
+            </div>
+            <div>
               <label for="f-cve" class="block text-xs text-slate-300">Public CVE ID (optional)</label>
               <input
                 id="f-cve"
                 type="text"
+                pattern={'CVE-\\d{4}-\\d{4,}'}
+                title="Format: CVE-YYYY-NNNN (e.g., CVE-2024-6387)"
                 bind:value={fCveId}
                 placeholder="CVE-2024-6387"
                 class="mt-1 w-full rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-white"
@@ -404,13 +572,21 @@
       {/if}
     </section>
 
-    <InvestigationPanel {caseDetail} session={sessionCtx.current} />
+    {#key caseDetail.id}
+      <InvestigationPanel
+        {caseDetail}
+        session={sessionCtx.current}
+        onUseDraftInHandoff={handleUseInvestigationDraft}
+      />
 
-    <HandoffPanel
-      {caseDetail}
-      session={sessionCtx.current}
-      onMutated={refreshCase}
-    />
+      <HandoffPanel
+        {caseDetail}
+        session={sessionCtx.current}
+        onMutated={refreshCase}
+        importedDraft={pendingHandoffImport}
+        onDraftImportConsumed={() => (pendingHandoffImport = null)}
+      />
+    {/key}
 
     <section class="space-y-3 rounded-xl border border-slate-800 bg-slate-900/50 p-5">
       <h2 class="text-base font-semibold text-white">Event Timeline ({caseDetail.events.length})</h2>
