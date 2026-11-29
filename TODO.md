@@ -57,7 +57,7 @@ Every phase and sub-bullet below maps to **one atomic Conventional Commit**. Che
 
 ## Phase 3 — SvelteKit Browser Console (`web/`)
 
-- [ ] `chore(web): scaffold SvelteKit static adapter with TypeScript, Tailwind, and shadcn-svelte`
+- [x] `chore(web): scaffold SvelteKit static adapter with TypeScript, Tailwind, and shadcn-svelte`
   - Create `web/package.json`, `web/package-lock.json`, `web/tsconfig.json`, `web/vite.config.ts`, `web/svelte.config.js` (`adapter-static`, `fallback: 'index.html'`), `web/components.json`, `web/src/app.html`, `web/src/routes/+layout.ts` (`ssr = false`), `web/src/routes/+layout.svelte`, and `web/src/styles.css`.
 - [ ] `feat(api): serve static SvelteKit bundle with SPA fallback on non-/api routes`
   - Configure Axum to serve `web/build` on one origin with `index.html` fallback for non-`/api/*` GET requests while preserving JSON `404` on unknown `/api/*` paths.
