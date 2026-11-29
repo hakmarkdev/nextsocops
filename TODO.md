@@ -103,5 +103,5 @@ Every phase and sub-bullet below maps to **one atomic Conventional Commit**. Che
   - Create `api/tests/test_investigations.rs` covering queue caps (`429`), privacy redaction, prompt-injection excerpts, invalid citation IDs, expired leases, timeouts, and unavailable Neon fallback.
 - [x] `test(e2e): add Playwright two-analyst shift-handoff browser test suite`
   - Create `web/playwright.config.ts` and `web/tests/handoff.spec.ts` verifying Analyst A → Analyst B transfer, acknowledgment receipt, correction revision, reassignment, and deep-link reload.
-- [ ] `docs(deploy): add deployment runbook and verify compose, migrations, restart, and backup/restore`
+- [x] `docs(deploy): add deployment runbook and verify compose, migrations, restart, and backup/restore`
   - Create `docs/deploy.md` documenting provider switches, `compose up`, SQLx migrations, restart persistence verification, and PostgreSQL backup/restore procedures.
