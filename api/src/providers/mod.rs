@@ -1,3 +1,5 @@
+pub mod distil;
+pub mod gemini;
 pub mod tavily;
 
 use regex::Regex;
