@@ -70,12 +70,3 @@ On pushes and pull requests, the [unit workflow](.github/workflows/unit-tests.ym
 | **Eval Scorer Unit Tests** | `python3 -m unittest eval/test_score.py` | Prompt stripping, schema validation, conflict rules, ablation arms, mock endpoints |
 | **Eval Fixture Validation** | `python3 eval/score.py --validate-fixtures` | Structural validity of all 30 held-out cases in `eval/cases.jsonl` |
 | **Compose Config Check** | `docker compose config --quiet` | `docker-compose.yaml` schema and variable interpolation validity |
-
-### Integration and browser tests
-
-Create a disposable PostgreSQL database named `nextsocops_test` for the Rust suite. For the browser suite, start and seed the console first, then install the test dependencies with `(cd web && npm ci && npx playwright install chromium)`.
-
-| Suite | Command | What It Verifies |
-| --- | --- | --- |
-| **DB-Backed Rust Integration Tests** | `cd api && TEST_DATABASE_URL=postgres://nextsocops:nextsocops@127.0.0.1:5432/nextsocops_test cargo test --locked -- --test-threads=1` | Real PostgreSQL transactions, mock ClickHouse HTTP responses, handoff concurrency and worker leases. The tests reset database tables. |
-| **Playwright E2E Browser Suite** | `cd web && npx playwright test` | Two-analyst shift handoff, `409` conflict recovery, reader permissions, bulk ingest, investigation preview, and closing/reopening a case across reloads |
