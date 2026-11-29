@@ -46,7 +46,7 @@ Every phase and sub-bullet below maps to **one atomic Conventional Commit**. Che
   - Create `api/migrations/0001_workflow.sql` with `teams`, `members`, `sessions`, `cases`, `findings`, `case_findings`, `handoff_revisions`, and `case_events`, enforcing `UNIQUE (team_id, id)` composite foreign keys, 2,000-char text caps, enum checks, and `^CVE-\d{4}-\d{4,}$` format check.
 - [x] `feat(api): add domain models and validated request/response schemas`
   - Implement `api/src/models.rs` and `api/src/schemas.rs` for cases, findings, handoff payloads (`confidence_level`, `1–20` distinct citations, `0–20` open questions), cursor pagination tokens, and structured error responses (`401`/`403`/`404`/`409`/`422`/`429`).
-- [ ] `feat(cases): implement case intake, queue pagination, assignment, and finding link endpoints`
+- [x] `feat(cases): implement case intake, queue pagination, assignment, and finding link endpoints`
   - Implement `api/src/cases.rs`: `GET/POST /api/cases`, `GET/PATCH /api/cases/{id}`, `PATCH /api/cases/{id}/assignee` (with `expected_assignee_id`), `POST/GET /api/findings`, `PUT/DELETE /api/cases/{id}/findings/{finding_id}` with `(updated_at DESC, id DESC)` cursor pagination and `SELECT ... FOR UPDATE` serialization.
 - [ ] `feat(handoffs): implement serialized handoff publication, history, and acknowledgment receipts`
   - Implement `api/src/handoffs.rs`: `GET/POST /api/cases/{id}/handoff`, `GET /api/cases/{id}/handoff/history` (exclusive revision cursor, page size 20), and `PUT /api/cases/{id}/handoff/{revision}/acknowledgment` with canonical JSON digest idempotency (`201`/`200`/`409`), receipt precedence (`200`/`403`/`409`), detached-citation masking, and transactional `case_events`.

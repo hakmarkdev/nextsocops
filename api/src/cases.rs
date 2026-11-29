@@ -1,0 +1,809 @@
+use crate::auth::{require_analyst, require_csrf_and_origin, AuthUser, MemberRole};
+use crate::models::{
+    compute_handoff_state, ApiError, CaseDetailResponse, CaseEventView, CaseListItem, CaseStatus,
+    FindingView, MemberSummary, Priority,
+};
+use crate::schemas::{
+    decode_case_cursor, encode_case_cursor, CreateCaseRequest, CreateFindingRequest,
+    UpdateAssigneeRequest, UpdateCaseRequest,
+};
+use crate::AppState;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::routing::{get, patch, put};
+use axum::{Json, Router};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sqlx::Row;
+use uuid::Uuid;
+
+const DEFAULT_PAGE_LIMIT: i64 = 20;
+const MAX_PAGE_LIMIT: i64 = 100;
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/cases", get(list_cases).post(create_case))
+        .route("/api/cases/{id}", get(get_case).patch(update_case))
+        .route("/api/cases/{id}/assignee", patch(update_assignee))
+        .route("/api/findings", get(list_findings).post(create_finding))
+        .route(
+            "/api/cases/{id}/findings/{finding_id}",
+            put(link_finding).delete(detach_finding),
+        )
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListCasesQuery {
+    pub assignee: Option<String>,
+    pub status: Option<String>,
+    pub cursor: Option<String>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ListCasesResponse {
+    pub items: Vec<CaseListItem>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssigneeFilter {
+    All,
+    Unassigned,
+    Member(Uuid),
+}
+
+impl AssigneeFilter {
+    pub fn parse(raw: Option<&str>, me: Uuid) -> Result<Self, ApiError> {
+        match raw.map(str::trim).filter(|s| !s.is_empty()) {
+            None | Some("all") => Ok(AssigneeFilter::All),
+            Some("me") => Ok(AssigneeFilter::Member(me)),
+            Some("unassigned") => Ok(AssigneeFilter::Unassigned),
+            Some(other) => {
+                let id = Uuid::parse_str(other).map_err(|_| {
+                    ApiError::Unprocessable("invalid assignee filter".to_string())
+                })?;
+                Ok(AssigneeFilter::Member(id))
+            }
+        }
+    }
+}
+
+pub fn clamp_limit(limit: Option<i64>) -> i64 {
+    limit.unwrap_or(DEFAULT_PAGE_LIMIT).clamp(1, MAX_PAGE_LIMIT)
+}
+
+async fn list_cases(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(query): Query<ListCasesQuery>,
+) -> Result<Json<ListCasesResponse>, ApiError> {
+    let assignee_filter = AssigneeFilter::parse(query.assignee.as_deref(), user.member_id)?;
+    let status_filter = match query.status.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None => None,
+        Some(s) => Some(
+            CaseStatus::parse(s)
+                .ok_or_else(|| ApiError::Unprocessable("invalid status filter".to_string()))?,
+        ),
+    };
+    let cursor = match query.cursor.as_deref().filter(|s| !s.is_empty()) {
+        None => None,
+        Some(c) => Some(decode_case_cursor(c)?),
+    };
+    let limit = clamp_limit(query.limit);
+    let fetch_limit = limit + 1;
+
+    let (assignee_mode, assignee_uuid): (&str, Option<Uuid>) = match assignee_filter {
+        AssigneeFilter::All => ("all", None),
+        AssigneeFilter::Unassigned => ("unassigned", None),
+        AssigneeFilter::Member(id) => ("member", Some(id)),
+    };
+
+    let rows = sqlx::query(
+        r#"
+        SELECT
+            c.id,
+            c.title,
+            c.priority,
+            c.status,
+            c.created_by,
+            c.current_assignee_id,
+            m.display_name AS current_assignee_name,
+            c.created_at,
+            c.updated_at,
+            hr.revision AS latest_revision,
+            hr.recipient_id AS latest_recipient_id,
+            hr.acknowledged_at AS latest_acknowledged_at
+        FROM cases c
+        LEFT JOIN members m ON m.id = c.current_assignee_id
+        LEFT JOIN LATERAL (
+            SELECT revision, recipient_id, acknowledged_at
+            FROM handoff_revisions
+            WHERE case_id = c.id
+            ORDER BY revision DESC
+            LIMIT 1
+        ) hr ON TRUE
+        WHERE c.team_id = $1
+          AND ($2::text IS NULL OR c.status = $2)
+          AND (
+              $3 = 'all'
+              OR ($3 = 'unassigned' AND c.current_assignee_id IS NULL)
+              OR ($3 = 'member' AND c.current_assignee_id = $4)
+          )
+          AND (
+              $5::timestamptz IS NULL
+              OR (c.updated_at, c.id) < ($5, $6)
+          )
+        ORDER BY c.updated_at DESC, c.id DESC
+        LIMIT $7
+        "#,
+    )
+    .bind(user.team_id)
+    .bind(status_filter.map(|s| s.as_str()))
+    .bind(assignee_mode)
+    .bind(assignee_uuid)
+    .bind(cursor.map(|(ts, _)| ts))
+    .bind(cursor.map(|(_, id)| id))
+    .bind(fetch_limit)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut items = Vec::with_capacity(rows.len().min(limit as usize));
+    let has_more = rows.len() as i64 > limit;
+
+    for row in rows.into_iter().take(limit as usize) {
+        let priority_str: String = row.try_get("priority")?;
+        let status_str: String = row.try_get("status")?;
+        let current_assignee_id: Option<Uuid> = row.try_get("current_assignee_id")?;
+        let latest_revision: Option<i32> = row.try_get("latest_revision")?;
+        let latest_recipient_id: Option<Uuid> = row.try_get("latest_recipient_id")?;
+        let latest_acknowledged_at: Option<DateTime<Utc>> = row.try_get("latest_acknowledged_at")?;
+
+        let handoff_state = latest_recipient_id.map(|recip| {
+            compute_handoff_state(recip, current_assignee_id, latest_acknowledged_at)
+        });
+
+        items.push(CaseListItem {
+            id: row.try_get("id")?,
+            title: row.try_get("title")?,
+            priority: Priority::parse(&priority_str).ok_or(ApiError::Internal)?,
+            status: CaseStatus::parse(&status_str).ok_or(ApiError::Internal)?,
+            created_by: row.try_get("created_by")?,
+            current_assignee_id,
+            current_assignee_name: row.try_get("current_assignee_name")?,
+            latest_revision,
+            handoff_state,
+            created_at: row.try_get("created_at")?,
+            updated_at: row.try_get("updated_at")?,
+        });
+    }
+
+    let next_cursor = if has_more {
+        items
+            .last()
+            .map(|last| encode_case_cursor(last.updated_at, last.id))
+    } else {
+        None
+    };
+
+    Ok(Json(ListCasesResponse { items, next_cursor }))
+}
+
+async fn create_case(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    user: AuthUser,
+    Json(body): Json<CreateCaseRequest>,
+) -> Result<(StatusCode, Json<CaseListItem>), ApiError> {
+    require_csrf_and_origin(&headers, &state.config.app_origin, &user.csrf_token)?;
+    require_analyst(&user)?;
+    let title = body.validate()?;
+
+    let mut tx = state.db.begin().await?;
+    let case_id = Uuid::new_v4();
+    let now = Utc::now();
+
+    sqlx::query(
+        r#"
+        INSERT INTO cases (id, team_id, title, priority, status, created_by, created_at, updated_at)
+        VALUES ($1, $2, $3, $4, 'open', $5, $6, $6)
+        "#,
+    )
+    .bind(case_id)
+    .bind(user.team_id)
+    .bind(&title)
+    .bind(body.priority.as_str())
+    .bind(user.member_id)
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO case_events (id, team_id, case_id, actor_id, event_type, details, created_at)
+        VALUES ($1, $2, $3, $4, 'case_created', $5, $6)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(user.team_id)
+    .bind(case_id)
+    .bind(user.member_id)
+    .bind(json!({ "priority": body.priority.as_str() }))
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(CaseListItem {
+            id: case_id,
+            title,
+            priority: body.priority,
+            status: CaseStatus::Open,
+            created_by: user.member_id,
+            current_assignee_id: None,
+            current_assignee_name: None,
+            latest_revision: None,
+            handoff_state: None,
+            created_at: now,
+            updated_at: now,
+        }),
+    ))
+}
+
+async fn get_case(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(case_id): Path<Uuid>,
+) -> Result<Json<CaseDetailResponse>, ApiError> {
+    let row = sqlx::query(
+        r#"
+        SELECT
+            c.id,
+            c.title,
+            c.priority,
+            c.status,
+            c.created_by,
+            c.current_assignee_id,
+            m.display_name AS current_assignee_name,
+            c.created_at,
+            c.updated_at
+        FROM cases c
+        LEFT JOIN members m ON m.id = c.current_assignee_id
+        WHERE c.id = $1 AND c.team_id = $2
+        "#,
+    )
+    .bind(case_id)
+    .bind(user.team_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or(ApiError::NotFound)?;
+
+    let finding_rows = sqlx::query(
+        r#"
+        SELECT
+            f.id,
+            f.source_label,
+            f.observed_at,
+            f.summary,
+            f.source_reference,
+            f.cve_id,
+            f.created_by,
+            f.created_at
+        FROM case_findings cf
+        INNER JOIN findings f ON f.id = cf.finding_id AND f.team_id = cf.team_id
+        WHERE cf.case_id = $1 AND cf.team_id = $2
+        ORDER BY f.observed_at DESC, f.id DESC
+        "#,
+    )
+    .bind(case_id)
+    .bind(user.team_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut findings = Vec::with_capacity(finding_rows.len());
+    for fr in finding_rows {
+        findings.push(FindingView {
+            id: fr.try_get("id")?,
+            source_label: fr.try_get("source_label")?,
+            observed_at: fr.try_get("observed_at")?,
+            summary: fr.try_get("summary")?,
+            source_reference: fr.try_get("source_reference")?,
+            cve_id: fr.try_get("cve_id")?,
+            created_by: fr.try_get("created_by")?,
+            created_at: fr.try_get("created_at")?,
+        });
+    }
+
+    let event_rows = sqlx::query(
+        r#"
+        SELECT
+            e.id,
+            e.actor_id,
+            m.display_name AS actor_name,
+            e.revision,
+            e.event_type,
+            e.details,
+            e.created_at
+        FROM case_events e
+        INNER JOIN members m ON m.id = e.actor_id
+        WHERE e.case_id = $1 AND e.team_id = $2
+        ORDER BY e.created_at ASC, e.id ASC
+        "#,
+    )
+    .bind(case_id)
+    .bind(user.team_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut events = Vec::with_capacity(event_rows.len());
+    for er in event_rows {
+        events.push(CaseEventView {
+            id: er.try_get("id")?,
+            actor_id: er.try_get("actor_id")?,
+            actor_name: er.try_get("actor_name")?,
+            revision: er.try_get("revision")?,
+            event_type: er.try_get("event_type")?,
+            details: er.try_get("details")?,
+            created_at: er.try_get("created_at")?,
+        });
+    }
+
+    let member_rows = sqlx::query(
+        r#"
+        SELECT id, display_name, role, active
+        FROM members
+        WHERE team_id = $1
+        ORDER BY display_name ASC
+        "#,
+    )
+    .bind(user.team_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut team_members = Vec::with_capacity(member_rows.len());
+    for mr in member_rows {
+        let role_str: String = mr.try_get("role")?;
+        team_members.push(MemberSummary {
+            id: mr.try_get("id")?,
+            display_name: mr.try_get("display_name")?,
+            role: MemberRole::parse(&role_str).ok_or(ApiError::Internal)?,
+            active: mr.try_get("active")?,
+        });
+    }
+
+    let priority_str: String = row.try_get("priority")?;
+    let status_str: String = row.try_get("status")?;
+
+    Ok(Json(CaseDetailResponse {
+        id: row.try_get("id")?,
+        title: row.try_get("title")?,
+        priority: Priority::parse(&priority_str).ok_or(ApiError::Internal)?,
+        status: CaseStatus::parse(&status_str).ok_or(ApiError::Internal)?,
+        created_by: row.try_get("created_by")?,
+        current_assignee_id: row.try_get("current_assignee_id")?,
+        current_assignee_name: row.try_get("current_assignee_name")?,
+        created_at: row.try_get("created_at")?,
+        updated_at: row.try_get("updated_at")?,
+        findings,
+        events,
+        team_members,
+    }))
+}
+
+async fn update_case(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    user: AuthUser,
+    Path(case_id): Path<Uuid>,
+    Json(body): Json<UpdateCaseRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_csrf_and_origin(&headers, &state.config.app_origin, &user.csrf_token)?;
+    require_analyst(&user)?;
+
+    let mut tx = state.db.begin().await?;
+    let row = sqlx::query(
+        r#"
+        SELECT status
+        FROM cases
+        WHERE id = $1 AND team_id = $2
+        FOR UPDATE
+        "#,
+    )
+    .bind(case_id)
+    .bind(user.team_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(ApiError::NotFound)?;
+
+    let current_status: String = row.try_get("status")?;
+    let target_status = body.status.as_str();
+    let now = Utc::now();
+
+    if current_status != target_status {
+        sqlx::query("UPDATE cases SET status = $1, updated_at = $2 WHERE id = $3")
+            .bind(target_status)
+            .bind(now)
+            .bind(case_id)
+            .execute(&mut *tx)
+            .await?;
+
+        let event_type = match body.status {
+            CaseStatus::Closed => "case_closed",
+            CaseStatus::Open => "case_reopened",
+        };
+        sqlx::query(
+            r#"
+            INSERT INTO case_events (id, team_id, case_id, actor_id, event_type, details, created_at)
+            VALUES ($1, $2, $3, $4, $5, '{}'::jsonb, $6)
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(user.team_id)
+        .bind(case_id)
+        .bind(user.member_id)
+        .bind(event_type)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+
+    Ok(Json(json!({
+        "id": case_id,
+        "status": target_status,
+        "updated_at": now
+    })))
+}
+
+async fn update_assignee(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    user: AuthUser,
+    Path(case_id): Path<Uuid>,
+    Json(body): Json<UpdateAssigneeRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_csrf_and_origin(&headers, &state.config.app_origin, &user.csrf_token)?;
+    require_analyst(&user)?;
+
+    let mut tx = state.db.begin().await?;
+    let row = sqlx::query(
+        r#"
+        SELECT status, current_assignee_id
+        FROM cases
+        WHERE id = $1 AND team_id = $2
+        FOR UPDATE
+        "#,
+    )
+    .bind(case_id)
+    .bind(user.team_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(ApiError::NotFound)?;
+
+    let status: String = row.try_get("status")?;
+    if status != "open" {
+        return Err(ApiError::Conflict("case_closed"));
+    }
+
+    let current_assignee_id: Option<Uuid> = row.try_get("current_assignee_id")?;
+    if current_assignee_id != body.expected_assignee_id {
+        return Err(ApiError::Conflict("assignee_conflict"));
+    }
+
+    if let Some(target_id) = body.assignee_id {
+        let active: Option<bool> = sqlx::query_scalar(
+            "SELECT active FROM members WHERE id = $1 AND team_id = $2",
+        )
+        .bind(target_id)
+        .bind(user.team_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        match active {
+            Some(true) => {}
+            _ => {
+                return Err(ApiError::Unprocessable(
+                    "assignee must be an active member of the same team".to_string(),
+                ));
+            }
+        }
+    }
+
+    let now = Utc::now();
+    sqlx::query("UPDATE cases SET current_assignee_id = $1, updated_at = $2 WHERE id = $3")
+        .bind(body.assignee_id)
+        .bind(now)
+        .bind(case_id)
+        .execute(&mut *tx)
+        .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO case_events (id, team_id, case_id, actor_id, event_type, details, created_at)
+        VALUES ($1, $2, $3, $4, 'case_assigned', $5, $6)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(user.team_id)
+    .bind(case_id)
+    .bind(user.member_id)
+    .bind(json!({
+        "previous_assignee_id": current_assignee_id,
+        "assignee_id": body.assignee_id
+    }))
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    Ok(Json(json!({
+        "id": case_id,
+        "current_assignee_id": body.assignee_id,
+        "updated_at": now
+    })))
+}
+
+async fn create_finding(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    user: AuthUser,
+    Json(body): Json<CreateFindingRequest>,
+) -> Result<(StatusCode, Json<FindingView>), ApiError> {
+    require_csrf_and_origin(&headers, &state.config.app_origin, &user.csrf_token)?;
+    require_analyst(&user)?;
+    let valid = body.validate()?;
+
+    let id = Uuid::new_v4();
+    let now = Utc::now();
+
+    sqlx::query(
+        r#"
+        INSERT INTO findings (id, team_id, source_label, observed_at, summary, source_reference, cve_id, created_by, created_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        "#,
+    )
+    .bind(id)
+    .bind(user.team_id)
+    .bind(&valid.source_label)
+    .bind(valid.observed_at)
+    .bind(&valid.summary)
+    .bind(&valid.source_reference)
+    .bind(&valid.cve_id)
+    .bind(user.member_id)
+    .bind(now)
+    .execute(&state.db)
+    .await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(FindingView {
+            id,
+            source_label: valid.source_label,
+            observed_at: valid.observed_at,
+            summary: valid.summary,
+            source_reference: valid.source_reference,
+            cve_id: valid.cve_id,
+            created_by: user.member_id,
+            created_at: now,
+        }),
+    ))
+}
+
+async fn list_findings(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Vec<FindingView>>, ApiError> {
+    let rows = sqlx::query(
+        r#"
+        SELECT id, source_label, observed_at, summary, source_reference, cve_id, created_by, created_at
+        FROM findings
+        WHERE team_id = $1
+        ORDER BY observed_at DESC, id DESC
+        LIMIT 200
+        "#,
+    )
+    .bind(user.team_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        out.push(FindingView {
+            id: r.try_get("id")?,
+            source_label: r.try_get("source_label")?,
+            observed_at: r.try_get("observed_at")?,
+            summary: r.try_get("summary")?,
+            source_reference: r.try_get("source_reference")?,
+            cve_id: r.try_get("cve_id")?,
+            created_by: r.try_get("created_by")?,
+            created_at: r.try_get("created_at")?,
+        });
+    }
+    Ok(Json(out))
+}
+
+async fn link_finding(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    user: AuthUser,
+    Path((case_id, finding_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_csrf_and_origin(&headers, &state.config.app_origin, &user.csrf_token)?;
+    require_analyst(&user)?;
+
+    let mut tx = state.db.begin().await?;
+    let status: String = sqlx::query_scalar(
+        "SELECT status FROM cases WHERE id = $1 AND team_id = $2 FOR UPDATE",
+    )
+    .bind(case_id)
+    .bind(user.team_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(ApiError::NotFound)?;
+
+    if status != "open" {
+        return Err(ApiError::Conflict("case_closed"));
+    }
+
+    let finding_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM findings WHERE id = $1 AND team_id = $2)",
+    )
+    .bind(finding_id)
+    .bind(user.team_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !finding_exists {
+        return Err(ApiError::NotFound);
+    }
+
+    let now = Utc::now();
+    let res = sqlx::query(
+        r#"
+        INSERT INTO case_findings (team_id, case_id, finding_id, linked_by, linked_at)
+        VALUES ($1, $2, $3, $4, $5)
+        ON CONFLICT (case_id, finding_id) DO NOTHING
+        "#,
+    )
+    .bind(user.team_id)
+    .bind(case_id)
+    .bind(finding_id)
+    .bind(user.member_id)
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+
+    if res.rows_affected() > 0 {
+        sqlx::query("UPDATE cases SET updated_at = $1 WHERE id = $2")
+            .bind(now)
+            .bind(case_id)
+            .execute(&mut *tx)
+            .await?;
+
+        sqlx::query(
+            r#"
+            INSERT INTO case_events (id, team_id, case_id, actor_id, event_type, details, created_at)
+            VALUES ($1, $2, $3, $4, 'finding_linked', $5, $6)
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(user.team_id)
+        .bind(case_id)
+        .bind(user.member_id)
+        .bind(json!({ "finding_id": finding_id }))
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+
+    Ok(Json(json!({
+        "case_id": case_id,
+        "finding_id": finding_id,
+        "linked": true
+    })))
+}
+
+async fn detach_finding(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    user: AuthUser,
+    Path((case_id, finding_id)): Path<(Uuid, Uuid)>,
+) -> Result<StatusCode, ApiError> {
+    require_csrf_and_origin(&headers, &state.config.app_origin, &user.csrf_token)?;
+    require_analyst(&user)?;
+
+    let mut tx = state.db.begin().await?;
+    let status: String = sqlx::query_scalar(
+        "SELECT status FROM cases WHERE id = $1 AND team_id = $2 FOR UPDATE",
+    )
+    .bind(case_id)
+    .bind(user.team_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(ApiError::NotFound)?;
+
+    if status != "open" {
+        return Err(ApiError::Conflict("case_closed"));
+    }
+
+    let res = sqlx::query(
+        "DELETE FROM case_findings WHERE team_id = $1 AND case_id = $2 AND finding_id = $3",
+    )
+    .bind(user.team_id)
+    .bind(case_id)
+    .bind(finding_id)
+    .execute(&mut *tx)
+    .await?;
+
+    if res.rows_affected() > 0 {
+        let now = Utc::now();
+        sqlx::query("UPDATE cases SET updated_at = $1 WHERE id = $2")
+            .bind(now)
+            .bind(case_id)
+            .execute(&mut *tx)
+            .await?;
+
+        sqlx::query(
+            r#"
+            INSERT INTO case_events (id, team_id, case_id, actor_id, event_type, details, created_at)
+            VALUES ($1, $2, $3, $4, 'finding_detached', $5, $6)
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(user.team_id)
+        .bind(case_id)
+        .bind(user.member_id)
+        .bind(json!({ "finding_id": finding_id }))
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn assignee_filter_parsing() {
+        let me = Uuid::new_v4();
+        let other = Uuid::new_v4();
+
+        assert_eq!(AssigneeFilter::parse(None, me).unwrap(), AssigneeFilter::All);
+        assert_eq!(
+            AssigneeFilter::parse(Some("all"), me).unwrap(),
+            AssigneeFilter::All
+        );
+        assert_eq!(
+            AssigneeFilter::parse(Some("me"), me).unwrap(),
+            AssigneeFilter::Member(me)
+        );
+        assert_eq!(
+            AssigneeFilter::parse(Some("unassigned"), me).unwrap(),
+            AssigneeFilter::Unassigned
+        );
+        assert_eq!(
+            AssigneeFilter::parse(Some(&other.to_string()), me).unwrap(),
+            AssigneeFilter::Member(other)
+        );
+        assert!(AssigneeFilter::parse(Some("not-a-uuid"), me).is_err());
+    }
+
+    #[test]
+    fn clamp_limit_bounds() {
+        assert_eq!(clamp_limit(None), DEFAULT_PAGE_LIMIT);
+        assert_eq!(clamp_limit(Some(0)), 1);
+        assert_eq!(clamp_limit(Some(500)), MAX_PAGE_LIMIT);
+        assert_eq!(clamp_limit(Some(35)), 35);
+    }
+}

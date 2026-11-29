@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod cases;
 pub mod config;
 pub mod db;
 pub mod models;
@@ -41,6 +42,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .merge(auth::router())
+        .merge(cases::router())
         .with_state(state)
 }
 
