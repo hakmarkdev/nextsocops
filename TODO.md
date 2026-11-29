@@ -99,7 +99,7 @@ Every phase and sub-bullet below maps to **one atomic Conventional Commit**. Che
   - Create `api/tests/test_auth_cases.rs` covering OIDC session lifecycle, inactive member rejection, `reader` vs `analyst` permissions, cross-team `404` isolation, CSRF/Origin `403`, and case/finding mutations.
 - [x] `test(api): add handoff concurrency, idempotency, and acknowledgment integration tests`
   - Create `api/tests/test_handoffs.rs` covering concurrent publish races, identical retry (`200`), conflicting `request_id` (`409`), reassignment/superseded receipt rules, and detached-finding masking.
-- [ ] `test(api): add investigation worker, privacy redaction, and provider failure tests`
+- [x] `test(api): add investigation worker, privacy redaction, and provider failure tests`
   - Create `api/tests/test_investigations.rs` covering queue caps (`429`), privacy redaction, prompt-injection excerpts, invalid citation IDs, expired leases, timeouts, and unavailable Neon fallback.
 - [ ] `test(e2e): add Playwright two-analyst shift-handoff browser test suite`
   - Create `web/playwright.config.ts` and `web/tests/handoff.spec.ts` verifying Analyst A → Analyst B transfer, acknowledgment receipt, correction revision, reassignment, and deep-link reload.
