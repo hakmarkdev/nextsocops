@@ -3,7 +3,7 @@
 [![Unit tests](https://github.com/hakmarkdev/nextsocops/actions/workflows/unit-tests.yml/badge.svg)](https://github.com/hakmarkdev/nextsocops/actions/workflows/unit-tests.yml)
 [![End-to-end tests](https://github.com/hakmarkdev/nextsocops/actions/workflows/e2e-tests.yml/badge.svg)](https://github.com/hakmarkdev/nextsocops/actions/workflows/e2e-tests.yml)
 [![Rust with Axum](https://img.shields.io/badge/Rust-Axum-333333?logo=rust&logoColor=white)](api/Cargo.toml)
-[![SvelteKit 2](https://img.shields.io/badge/SvelteKit-2-FF3E00?logo=svelte&logoColor=white)](web/package.json)
+[![SvelteKit 3](https://img.shields.io/badge/SvelteKit-3-FF3E00?logo=svelte&logoColor=white)](web/package.json)
 [![Hugging Face GGUF model](https://img.shields.io/badge/Hugging%20Face-4B%20GGUF-FFD21E?logo=huggingface)](https://huggingface.co/hakmark/NextSoCOps-4B-GGUF)
 
 **Security operations console** · Keep the case in context.
