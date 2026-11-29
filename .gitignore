@@ -20,6 +20,8 @@ hackathon-mds/distil-hackathon/
 # Rust / Cargo
 api/target/
 **/*.rs.bk
+!api/src/bin/
+!api/src/bin/**
 
 # Node / SvelteKit / Playwright
 web/node_modules/
