@@ -31,7 +31,7 @@ Every phase and sub-bullet below maps to **one atomic Conventional Commit**. Che
   - Add persistent PostgreSQL 16 service and local Keycloak container with pre-imported realm (`nextsocops`), PKCE client, 2 test `analyst` users, and 1 `reader` user.
 - [x] `chore(api): scaffold Rust Axum workspace, config, and SQLx database pool`
   - Create `api/Cargo.toml`, `api/Cargo.lock`, `api/src/lib.rs`, `api/src/main.rs`, `api/src/config.rs`, `api/src/db.rs` with typed env config (`ENABLE_NEON`, OIDC, DB, provider URLs) and structured tracing (redacting payloads/secrets).
-- [ ] `feat(api): add /healthz liveness and /readyz PostgreSQL readiness endpoints`
+- [x] `feat(api): add /healthz liveness and /readyz PostgreSQL readiness endpoints`
   - Expose unauthenticated `GET /healthz` (`200`) and `GET /readyz` (`200` / `503` on DB connectivity failure).
 - [ ] `feat(auth): implement OIDC PKCE login, session cookies, and CSRF/Origin protection`
   - Implement `api/src/auth.rs`: `GET /api/auth/login`, `GET /api/auth/callback`, `POST /api/auth/logout`, `GET /api/session`; PKCE + state + nonce validation; server-hashed opaque session tokens in `HttpOnly`, `SameSite=Lax` cookies; `active = true` recheck; `X-CSRF-Token` + `Origin` enforcement (`403` on mismatch).
