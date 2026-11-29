@@ -42,7 +42,7 @@ class ClickHouseInfraConfigTests(unittest.TestCase):
 
         expected_tables = {
             "findings": "ReplacingMergeTree(created_at)",
-            "case_events": "MergeTree()",
+            "case_events": "ReplacingMergeTree(created_at)",
             "investigation_sources": "ReplacingMergeTree(retrieved_at)",
             "investigation_metrics": "ReplacingMergeTree(finished_at)",
         }

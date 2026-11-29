@@ -268,6 +268,7 @@ async fn create_case(
     .await?;
 
     tx.commit().await?;
+    crate::outbox::try_flush_outbox_now(&state.db, state.clickhouse.as_ref()).await;
 
     Ok((
         StatusCode::CREATED,
@@ -459,7 +460,8 @@ async fn update_case(
     let existing_updated_at: DateTime<Utc> = row.try_get("updated_at")?;
     let target_status = body.status.as_str();
 
-    let updated_at = if current_status != target_status {
+    let status_changed = current_status != target_status;
+    let updated_at = if status_changed {
         let new_updated_at: DateTime<Utc> = sqlx::query_scalar(
             "UPDATE cases SET status = $1, updated_at = NOW() WHERE id = $2 RETURNING updated_at",
         )
@@ -490,6 +492,9 @@ async fn update_case(
     };
 
     tx.commit().await?;
+    if status_changed {
+        crate::outbox::try_flush_outbox_now(&state.db, state.clickhouse.as_ref()).await;
+    }
 
     Ok(Json(json!({
         "id": case_id,
@@ -584,6 +589,7 @@ async fn update_assignee(
     .await?;
 
     tx.commit().await?;
+    crate::outbox::try_flush_outbox_now(&state.db, state.clickhouse.as_ref()).await;
 
     Ok(Json(json!({
         "id": case_id,
@@ -642,6 +648,7 @@ async fn create_finding(
     .await?;
 
     tx.commit().await?;
+    crate::outbox::try_flush_outbox_now(&state.db, state.clickhouse.as_ref()).await;
 
     Ok((
         StatusCode::CREATED,
@@ -742,6 +749,7 @@ async fn bulk_ingest_findings(
         .await?;
     }
     tx.commit().await?;
+    crate::outbox::try_flush_outbox_now(&state.db, state.clickhouse.as_ref()).await;
 
     Ok((
         StatusCode::CREATED,
@@ -1086,6 +1094,9 @@ async fn link_finding(
     }
 
     tx.commit().await?;
+    if res.rows_affected() > 0 {
+        crate::outbox::try_flush_outbox_now(&state.db, state.clickhouse.as_ref()).await;
+    }
 
     Ok(Json(json!({
         "case_id": case_id,
@@ -1145,6 +1156,9 @@ async fn detach_finding(
     }
 
     tx.commit().await?;
+    if res.rows_affected() > 0 {
+        crate::outbox::try_flush_outbox_now(&state.db, state.clickhouse.as_ref()).await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

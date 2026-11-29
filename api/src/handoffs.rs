@@ -519,6 +519,7 @@ async fn publish_handoff(
     .await?;
 
     tx.commit().await?;
+    crate::outbox::try_flush_outbox_now(&state.db, state.clickhouse.as_ref()).await;
     Ok((StatusCode::CREATED, Json(view)))
 }
 
@@ -625,6 +626,7 @@ async fn acknowledge_handoff(
             .await?;
 
             tx.commit().await?;
+            crate::outbox::try_flush_outbox_now(&state.db, state.clickhouse.as_ref()).await;
             Ok(Json(AcknowledgmentResponse {
                 case_id,
                 revision,

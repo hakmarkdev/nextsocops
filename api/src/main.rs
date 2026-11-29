@@ -34,10 +34,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let bind_addr = config.bind_addr;
+    let relay_pool = pool.clone();
     let state = AppState::new(config, pool);
     if let Some(ref ch) = state.clickhouse {
         ch.ensure_schema().await?;
         tracing::info!(database = %ch.database(), "clickhouse schema ensured");
+        tokio::spawn(nextsocops_api::outbox::run_outbox_relay_loop(
+            relay_pool,
+            ch.clone(),
+        ));
     }
     let app = build_router(state);
 

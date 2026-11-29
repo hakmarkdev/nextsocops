@@ -124,3 +124,18 @@ Every phase and sub-bullet below maps to **one atomic Conventional Commit**. Che
   - Add `GET /api/analytics/summary` computing team-scoped findings, handoff p50/p95 ack, and investigation/KEV metrics with Postgres fallback and tests.
 - [x] `feat(web): add SOC KPI analytics strip and ClickHouse finding search/ingest controls`
   - Add KPI strip, bulk finding ingest modal, and ClickHouse finding search on case detail with Vitest + check + build verification.
+
+---
+
+## Phase 7 — Final Review, Test Coverage & README Polish
+
+- [x] `fix(outbox): run ClickHouse relay in API and seed, isolate topic failures, and deduplicate case_events`
+  - Spawn ClickHouse outbox relay loop in `nextsocops-api`, flush outbox after `seed`, perform best-effort immediate outbox flush after case/handoff mutations, isolate per-topic batch failures, and use `ReplacingMergeTree(created_at)` + `FINAL` for `case_events`.
+- [ ] `test(eval): add unit test suite for 5-arm product evaluation scorer`
+  - Add `eval/test_score.py` covering prompt stripping, JSON/citation validation, conflict/escalation rules, percentiles, all 5 ablation arms, mock HTTP calls, and all 30 fixtures.
+- [ ] `test(web): extract telemetry validation helpers with unit tests and expand Playwright E2E coverage`
+  - Extract pure telemetry/ingest/UTC helpers into `web/src/lib/telemetry-utils.ts` with Vitest coverage and expand `web/tests/handoff.spec.ts` to 5 accessible E2E flows.
+- [ ] `docs(readme): polish root README with plain-English overview, hybrid architecture, quick start, and test guide`
+  - Rewrite root `README.md` with clear problem overview, hybrid architecture, zero-API-key Quick Start, local demo accounts, offline SLM setup, Milestone 1 benchmark summary, test commands, and repository layout.
+- [ ] `chore(verify): complete Phase 7 final test coverage and end-to-end verification`
+  - Run complete offline/mock suites and live-stack PostgreSQL + ClickHouse + Playwright verification with clean repository state.

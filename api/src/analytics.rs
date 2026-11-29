@@ -120,7 +120,7 @@ pub async fn query_clickhouse_summary(
                 case_id, \
                 revision, \
                 greatest(0.0, dateDiff('millisecond', minIf(created_at, event_type = 'handoff_published'), maxIf(created_at, event_type = 'handoff_acknowledged')) / 1000.0) AS ack_secs \
-            FROM case_events \
+            FROM case_events FINAL \
             WHERE team_id = {team_id: UUID} \
               AND revision IS NOT NULL \
               AND event_type IN ('handoff_published', 'handoff_acknowledged') \

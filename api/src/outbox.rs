@@ -184,6 +184,13 @@ pub async fn insert_case_event_with_outbox_tx(
     Ok(event_id)
 }
 
+const TOPIC_FLUSH_ORDER: [OutboxTopic; 4] = [
+    OutboxTopic::Finding,
+    OutboxTopic::CaseEvent,
+    OutboxTopic::InvestigationSource,
+    OutboxTopic::InvestigationMetric,
+];
+
 /// Claims a batch of due outbox rows under `FOR UPDATE SKIP LOCKED` with a 30s visibility timeout,
 /// releases the PostgreSQL transaction before performing ClickHouse HTTP writes, and deletes
 /// succeeded rows or schedules exponential backoff on failure.
@@ -261,31 +268,74 @@ pub async fn flush_outbox_batch(
     }
 
     let grouped = group_rows_by_topic(claimed);
-    let mut total_flushed = 0usize;
+    flush_claimed_grouped(Some(pool), ch, grouped).await
+}
 
-    for (topic, entries) in grouped {
-        let flushed = match topic {
+/// Flushes a grouped batch of claimed outbox rows deterministically by topic, isolating
+/// per-topic ClickHouse failures so healthy topics still succeed.
+pub async fn flush_claimed_grouped(
+    pool: Option<&PgPool>,
+    ch: &ClickHouseClient,
+    mut grouped: BTreeMap<OutboxTopic, Vec<ClaimedOutboxRow>>,
+) -> Result<usize, String> {
+    let mut total_flushed = 0usize;
+    let mut first_err: Option<String> = None;
+
+    for topic in TOPIC_FLUSH_ORDER {
+        let Some(entries) = grouped.remove(&topic) else {
+            continue;
+        };
+        if entries.is_empty() {
+            continue;
+        }
+        let res = match topic {
             OutboxTopic::Finding => {
-                flush_typed_topic::<ChFindingRow>(pool, ch, topic, entries).await?
+                flush_typed_topic::<ChFindingRow>(pool, ch, topic, entries).await
             }
             OutboxTopic::CaseEvent => {
-                flush_typed_topic::<ChCaseEventRow>(pool, ch, topic, entries).await?
+                flush_typed_topic::<ChCaseEventRow>(pool, ch, topic, entries).await
             }
             OutboxTopic::InvestigationSource => {
-                flush_typed_topic::<ChSourceRow>(pool, ch, topic, entries).await?
+                flush_typed_topic::<ChSourceRow>(pool, ch, topic, entries).await
             }
             OutboxTopic::InvestigationMetric => {
-                flush_typed_topic::<ChInvestigationMetricRow>(pool, ch, topic, entries).await?
+                flush_typed_topic::<ChInvestigationMetricRow>(pool, ch, topic, entries).await
             }
         };
-        total_flushed += flushed;
+        match res {
+            Ok(flushed) => total_flushed += flushed,
+            Err(err) => {
+                first_err.get_or_insert(err);
+            }
+        }
+    }
+
+    if let Some(err) = first_err {
+        if total_flushed == 0 {
+            return Err(err);
+        }
+        tracing::warn!(
+            error = %err,
+            total_flushed,
+            "partial outbox flush succeeded; failed topic queued for retry"
+        );
     }
 
     Ok(total_flushed)
 }
 
+/// Best-effort immediate outbox flush after committing a PostgreSQL transaction.
+pub async fn try_flush_outbox_now(pool: &PgPool, ch: Option<&ClickHouseClient>) {
+    let Some(ch) = ch else {
+        return;
+    };
+    if let Err(err) = flush_outbox_batch(pool, ch, 50).await {
+        tracing::warn!(error = %err, "immediate clickhouse outbox flush failed; background relay will retry");
+    }
+}
+
 async fn flush_typed_topic<T>(
-    pool: &PgPool,
+    pool: Option<&PgPool>,
     ch: &ClickHouseClient,
     topic: OutboxTopic,
     entries: Vec<ClaimedOutboxRow>,
@@ -305,7 +355,10 @@ where
                 typed_rows.push(row);
             }
             Err(_) => {
-                mark_row_failed(pool, entry.seq, entry.attempts, "invalid_outbox_payload").await;
+                if let Some(pool) = pool {
+                    mark_row_failed(pool, entry.seq, entry.attempts, "invalid_outbox_payload")
+                        .await;
+                }
             }
         }
     }
@@ -316,17 +369,23 @@ where
 
     match ch.insert_json_each_row(topic.table_name(), &typed_rows).await {
         Ok(()) => {
-            sqlx::query("DELETE FROM clickhouse_outbox WHERE seq = ANY($1)")
-                .bind(&valid_seqs)
-                .execute(pool)
-                .await
-                .map_err(|e| format!("outbox_delete:{}", crate::models::sanitize_sqlx_error(&e).0))?;
+            if let Some(pool) = pool {
+                sqlx::query("DELETE FROM clickhouse_outbox WHERE seq = ANY($1)")
+                    .bind(&valid_seqs)
+                    .execute(pool)
+                    .await
+                    .map_err(|e| {
+                        format!("outbox_delete:{}", crate::models::sanitize_sqlx_error(&e).0)
+                    })?;
+            }
             Ok(valid_seqs.len())
         }
         Err(err) => {
             let reason = sanitize_outbox_error(&err);
-            for (seq, attempts) in valid_seqs.into_iter().zip(valid_attempts.into_iter()) {
-                mark_row_failed(pool, seq, attempts, &reason).await;
+            if let Some(pool) = pool {
+                for (seq, attempts) in valid_seqs.into_iter().zip(valid_attempts.into_iter()) {
+                    mark_row_failed(pool, seq, attempts, &reason).await;
+                }
             }
             Err(reason)
         }
@@ -636,5 +695,113 @@ mod tests {
                 1
             )
         );
+    }
+
+    #[tokio::test]
+    async fn partial_topic_failure_still_flushes_healthy_topics() {
+        let team_id = Uuid::new_v4();
+        let now = Utc::now();
+
+        let finding = ChFindingRow {
+            team_id,
+            id: Uuid::new_v4(),
+            source_label: "SIEM".into(),
+            observed_at: now,
+            summary: "Failing finding batch".into(),
+            source_reference: None,
+            cve_id: Some("CVE-2024-6387".into()),
+            created_by: Uuid::new_v4(),
+            created_at: now,
+        };
+        let event = ChCaseEventRow {
+            team_id,
+            case_id: Uuid::new_v4(),
+            created_at: now,
+            id: Uuid::new_v4(),
+            actor_id: Uuid::new_v4(),
+            revision: Some(1),
+            event_type: "case_created".into(),
+            details: r#"{"priority":"high"}"#.into(),
+        };
+
+        let recorded: Arc<Mutex<Vec<(String, usize)>>> = Arc::new(Mutex::new(Vec::new()));
+        let app = Router::new().route(
+            "/",
+            post({
+                let recorded = recorded.clone();
+                move |Query(q): Query<HashMap<String, String>>, body: String| {
+                    let recorded = recorded.clone();
+                    async move {
+                        let sql = q.get("query").cloned().unwrap_or_default();
+                        let line_count = body.lines().filter(|l| !l.trim().is_empty()).count();
+                        recorded.lock().unwrap().push((sql.clone(), line_count));
+                        if sql.contains("INSERT INTO findings") {
+                            (StatusCode::INTERNAL_SERVER_ERROR, "mock findings error")
+                        } else if sql.contains("INSERT INTO case_events") {
+                            (StatusCode::OK, "")
+                        } else {
+                            (StatusCode::BAD_REQUEST, "unexpected query")
+                        }
+                    }
+                }
+            }),
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let ch = ClickHouseClient::new(
+            &format!("http://{addr}"),
+            "nextsocops",
+            "nextsocops",
+            None,
+        )
+        .unwrap();
+
+        let grouped = group_rows_by_topic(vec![
+            ClaimedOutboxRow {
+                seq: 1,
+                topic: OutboxTopic::Finding,
+                payload: finding_outbox_payload(&finding),
+                attempts: 0,
+            },
+            ClaimedOutboxRow {
+                seq: 2,
+                topic: OutboxTopic::CaseEvent,
+                payload: case_event_outbox_payload(&event),
+                attempts: 0,
+            },
+        ]);
+
+        let flushed = flush_claimed_grouped(None, &ch, grouped)
+            .await
+            .expect("partial failure should return Ok with healthy topic count");
+        assert_eq!(flushed, 1);
+
+        let calls = recorded.lock().unwrap().clone();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(
+            calls[0],
+            ("INSERT INTO findings FORMAT JSONEachRow".to_string(), 1)
+        );
+        assert_eq!(
+            calls[1],
+            ("INSERT INTO case_events FORMAT JSONEachRow".to_string(), 1)
+        );
+
+        // When all topics fail (0 rows flushed), flush_claimed_grouped returns Err.
+        let only_failing = group_rows_by_topic(vec![ClaimedOutboxRow {
+            seq: 3,
+            topic: OutboxTopic::Finding,
+            payload: finding_outbox_payload(&finding),
+            attempts: 0,
+        }]);
+        let err = flush_claimed_grouped(None, &ch, only_failing)
+            .await
+            .unwrap_err();
+        assert_eq!(err, "clickhouse:http_500");
     }
 }

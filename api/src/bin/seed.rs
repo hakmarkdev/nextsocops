@@ -1,9 +1,11 @@
 use chrono::{Duration, Utc};
 use clap::Parser;
-use nextsocops_api::clickhouse::ChFindingRow;
+use nextsocops_api::clickhouse::{ChFindingRow, ClickHouseClient};
+use nextsocops_api::config::ClickHouseSettings;
 use nextsocops_api::db;
 use nextsocops_api::outbox::{
-    enqueue_outbox_tx, finding_outbox_payload, insert_case_event_with_outbox_tx, OutboxTopic,
+    enqueue_outbox_tx, finding_outbox_payload, flush_outbox_batch,
+    insert_case_event_with_outbox_tx, OutboxTopic,
 };
 use serde_json::json;
 use sqlx::PgConnection;
@@ -317,13 +319,50 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     tx.commit().await?;
 
+    let ch_settings = ClickHouseSettings::from_env()?;
+    let ch_flushed = if let Some(ch) = clickhouse_from_settings(&ch_settings)? {
+        ch.ensure_schema().await?;
+        let mut flushed_total = 0usize;
+        for _ in 0..10 {
+            let n = flush_outbox_batch(&pool, &ch, 500).await?;
+            flushed_total += n;
+            if n == 0 {
+                break;
+            }
+        }
+        Some(flushed_total)
+    } else {
+        None
+    };
+
     println!(
         "seeded {} findings and {} cases for team '{}' (team_id={team_id})",
         SEED_FINDINGS.len(),
         SEED_CASES.len(),
         cli.team_name
     );
+    if let Some(flushed) = ch_flushed {
+        println!(
+            "flushed {flushed} ClickHouse outbox rows to database '{}'",
+            ch_settings.database
+        );
+    }
     Ok(())
+}
+
+fn clickhouse_from_settings(
+    settings: &ClickHouseSettings,
+) -> Result<Option<ClickHouseClient>, Box<dyn std::error::Error>> {
+    if !settings.enable_clickhouse {
+        return Ok(None);
+    }
+    let client = ClickHouseClient::new(
+        &settings.url,
+        &settings.database,
+        &settings.user,
+        settings.password.clone(),
+    )?;
+    Ok(Some(client))
 }
 
 async fn resolve_analysts(
@@ -389,5 +428,45 @@ mod tests {
                 assert!(finding_ids.contains(&fid), "dangling linked finding");
             }
         }
+    }
+
+    #[test]
+    fn clickhouse_from_settings_respects_enable_flag_and_custom_settings() {
+        let lookup_from = |pairs: &[(&str, &str)]| {
+            let map: std::collections::HashMap<String, String> = pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect();
+            ClickHouseSettings::from_lookup(move |k| map.get(k).cloned()).unwrap()
+        };
+
+        // Disabled by default (does not require OIDC_CLIENT_SECRET or DATABASE_URL)
+        let disabled = lookup_from(&[]);
+        assert!(clickhouse_from_settings(&disabled).unwrap().is_none());
+
+        let explicit_false = lookup_from(&[("ENABLE_CLICKHOUSE", "false")]);
+        assert!(clickhouse_from_settings(&explicit_false).unwrap().is_none());
+
+        // Enabled with defaults
+        let defaults = lookup_from(&[("ENABLE_CLICKHOUSE", "true")]);
+        let ch_default = clickhouse_from_settings(&defaults)
+            .unwrap()
+            .expect("ClickHouseClient when ENABLE_CLICKHOUSE=true");
+        assert_eq!(ch_default.base_url(), "http://127.0.0.1:8123");
+        assert_eq!(ch_default.database(), "nextsocops");
+
+        // Enabled with custom URL and DB
+        let custom = lookup_from(&[
+            ("ENABLE_CLICKHOUSE", "true"),
+            ("CLICKHOUSE_URL", "https://ch.internal:8443/"),
+            ("CLICKHOUSE_DB", "soc_lake_01"),
+            ("CLICKHOUSE_USER", "ingest"),
+            ("CLICKHOUSE_PASSWORD", "pw-123"),
+        ]);
+        let ch_custom = clickhouse_from_settings(&custom)
+            .unwrap()
+            .expect("ClickHouseClient with custom settings");
+        assert_eq!(ch_custom.base_url(), "https://ch.internal:8443");
+        assert_eq!(ch_custom.database(), "soc_lake_01");
     }
 }

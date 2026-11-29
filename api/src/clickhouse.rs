@@ -174,7 +174,7 @@ impl ClickHouseClient {
                     event_type LowCardinality(String),
                     details String DEFAULT '{{}}' CODEC(ZSTD(3))
                 )
-                ENGINE = MergeTree()
+                ENGINE = ReplacingMergeTree(created_at)
                 PARTITION BY toYYYYMM(created_at)
                 ORDER BY (team_id, case_id, created_at, id)"
             ),
