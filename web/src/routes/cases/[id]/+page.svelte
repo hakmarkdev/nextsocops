@@ -8,7 +8,6 @@
     getCase,
     isAbortError,
     isSafeHttpsUrl,
-    isValidUuid,
     linkFinding,
     listFindings,
     updateAssignee,
@@ -25,23 +24,15 @@
     priorityClasses,
     type HandoffDraft
   } from '$lib/handoff-utils';
+  import {
+    formatUtcDateTimeLocal,
+    isValidUuid,
+    parseUtcDateTimeLocal
+  } from '$lib/telemetry-utils';
   import HandoffPanel from '$lib/HandoffPanel.svelte';
   import InvestigationPanel from '$lib/InvestigationPanel.svelte';
 
   const sessionCtx = getContext<{ current: SessionInfo | null; loading: boolean }>('session');
-
-  function formatUtcDateTimeLocal(date: Date): string {
-    return date.toISOString().slice(0, 16);
-  }
-
-  function parseUtcDateTimeLocal(value: string): string | null {
-    const trimmed = value.trim();
-    if (!trimmed) return null;
-    const isoCandidate = trimmed.endsWith('Z') ? trimmed : `${trimmed}:00Z`;
-    const parsed = new Date(isoCandidate);
-    if (Number.isNaN(parsed.getTime())) return null;
-    return parsed.toISOString();
-  }
 
   let caseDetail = $state<CaseDetailResponse | null>(null);
   let allFindings = $state<FindingView[]>([]);

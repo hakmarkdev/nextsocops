@@ -133,7 +133,7 @@ Every phase and sub-bullet below maps to **one atomic Conventional Commit**. Che
   - Spawn ClickHouse outbox relay loop in `nextsocops-api`, flush outbox after `seed`, perform best-effort immediate outbox flush after case/handoff mutations, isolate per-topic batch failures, and use `ReplacingMergeTree(created_at)` + `FINAL` for `case_events`.
 - [x] `test(eval): add unit test suite for 5-arm product evaluation scorer`
   - Add `eval/test_score.py` covering prompt stripping, JSON/citation validation, conflict/escalation rules, percentiles, all 5 ablation arms, mock HTTP calls, and all 30 fixtures.
-- [ ] `test(web): extract telemetry validation helpers with unit tests and expand Playwright E2E coverage`
+- [x] `test(web): extract telemetry validation helpers with unit tests and expand Playwright E2E coverage`
   - Extract pure telemetry/ingest/UTC helpers into `web/src/lib/telemetry-utils.ts` with Vitest coverage and expand `web/tests/handoff.spec.ts` to 5 accessible E2E flows.
 - [ ] `docs(readme): polish root README with plain-English overview, hybrid architecture, quick start, and test guide`
   - Rewrite root `README.md` with clear problem overview, hybrid architecture, zero-API-key Quick Start, local demo accounts, offline SLM setup, Milestone 1 benchmark summary, test commands, and repository layout.

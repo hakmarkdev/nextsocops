@@ -8,20 +8,24 @@
     ingestFindingsBatch,
     isAbortError,
     listCases,
-    type AnalyticsStorageMode,
     type AnalyticsSummaryResponse,
     type CaseListItem,
-    type IngestFindingInput,
     type Priority,
     type SessionInfo
   } from '$lib/api';
   import {
     handoffStateClasses,
     handoffStateLabel,
-    isValidCveId,
-    MAX_TEXT_LENGTH,
     priorityClasses
   } from '$lib/handoff-utils';
+  import {
+    buildSampleIngestJson,
+    formatAckSeconds,
+    formatDurationMs,
+    storageModeClasses,
+    storageModeLabel,
+    validateIngestBatch
+  } from '$lib/telemetry-utils';
 
   const sessionCtx = getContext<{ current: SessionInfo | null; loading: boolean }>('session');
 
@@ -58,63 +62,6 @@
   let queueAbortController: AbortController | null = null;
   let analyticsRequestSeq = 0;
   let analyticsAbortController: AbortController | null = null;
-
-  function storageModeLabel(mode: AnalyticsStorageMode): string {
-    switch (mode) {
-      case 'hybrid_clickhouse':
-        return 'Hybrid ClickHouse';
-      case 'postgres_only':
-        return 'PostgreSQL';
-      case 'postgres_fallback':
-        return 'Postgres Fallback';
-    }
-  }
-
-  function storageModeClasses(mode: AnalyticsStorageMode): string {
-    switch (mode) {
-      case 'hybrid_clickhouse':
-        return 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300';
-      case 'postgres_only':
-        return 'border-sky-500/40 bg-sky-500/15 text-sky-300';
-      case 'postgres_fallback':
-        return 'border-amber-500/40 bg-amber-500/15 text-amber-300';
-    }
-  }
-
-  function formatAckSeconds(seconds: number | null): string {
-    if (seconds === null || !Number.isFinite(seconds)) return '—';
-    if (seconds < 60) return `${Math.round(seconds)}s`;
-    if (seconds < 3600) return `${(seconds / 60).toFixed(1)}m`;
-    return `${(seconds / 3600).toFixed(1)}h`;
-  }
-
-  function formatDurationMs(ms: number | null): string {
-    if (ms === null || !Number.isFinite(ms)) return '—';
-    if (ms < 1000) return `${Math.round(ms)}ms`;
-    return `${(ms / 1000).toFixed(1)}s`;
-  }
-
-  function buildSampleIngestJson(): string {
-    const now = new Date();
-    const older = new Date(now.getTime() - 15 * 60 * 1000);
-    const sample: IngestFindingInput[] = [
-      {
-        source_label: 'SIEM / Edge SSH Telemetry',
-        observed_at: older.toISOString(),
-        summary: 'Multiple pre-auth sshd SIGALRM connection drops observed on perimeter bastion.',
-        source_reference: 'SIEM-ALERT-4012',
-        cve_id: 'CVE-2024-6387'
-      },
-      {
-        source_label: 'WAF / Gateway Sensor',
-        observed_at: now.toISOString(),
-        summary: 'Suspicious GlobalProtect telemetry path probe blocked at external firewall.',
-        source_reference: 'https://security.paloaltonetworks.com/CVE-2024-3400',
-        cve_id: 'CVE-2024-3400'
-      }
-    ];
-    return JSON.stringify(sample, null, 2);
-  }
 
   async function loadAnalytics() {
     if (!sessionCtx.current) return;
@@ -261,87 +208,11 @@
     ingestJson = buildSampleIngestJson();
   }
 
-  function validateIngestBatch(rawText: string): { items?: IngestFindingInput[]; error?: string } {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(rawText);
-    } catch {
-      return { error: 'Input must be valid JSON.' };
-    }
-
-    if (!Array.isArray(parsed)) {
-      return { error: 'Payload must be a JSON array of SIEM findings.' };
-    }
-    if (parsed.length === 0 || parsed.length > 1000) {
-      return { error: 'Provide between 1 and 1,000 findings per batch.' };
-    }
-
-    const validated: IngestFindingInput[] = [];
-    for (let i = 0; i < parsed.length; i++) {
-      const row = parsed[i];
-      if (!row || typeof row !== 'object' || Array.isArray(row)) {
-        return { error: `Item #${i + 1} must be a JSON object.` };
-      }
-      const record = row as Record<string, unknown>;
-      const sourceLabel = typeof record.source_label === 'string' ? record.source_label.trim() : '';
-      if (!sourceLabel || sourceLabel.length > 120) {
-        return { error: `Item #${i + 1}: source_label is required (1..=120 chars).` };
-      }
-
-      const observedAtRaw = typeof record.observed_at === 'string' ? record.observed_at.trim() : '';
-      const observedDate = observedAtRaw ? new Date(observedAtRaw) : null;
-      if (!observedAtRaw || !observedDate || Number.isNaN(observedDate.getTime())) {
-        return { error: `Item #${i + 1}: observed_at must be a valid ISO-8601 timestamp.` };
-      }
-
-      const summary = typeof record.summary === 'string' ? record.summary.trim() : '';
-      if (!summary || summary.length > MAX_TEXT_LENGTH) {
-        return { error: `Item #${i + 1}: summary is required (1..=${MAX_TEXT_LENGTH} chars).` };
-      }
-
-      let sourceRef: string | null = null;
-      if (record.source_reference !== undefined && record.source_reference !== null) {
-        if (typeof record.source_reference !== 'string') {
-          return { error: `Item #${i + 1}: source_reference must be a string or null.` };
-        }
-        const trimmedRef = record.source_reference.trim();
-        if (trimmedRef.length > 500) {
-          return { error: `Item #${i + 1}: source_reference must be at most 500 chars.` };
-        }
-        sourceRef = trimmedRef || null;
-      }
-
-      let cveId: string | null = null;
-      if (record.cve_id !== undefined && record.cve_id !== null) {
-        if (typeof record.cve_id !== 'string') {
-          return { error: `Item #${i + 1}: cve_id must be a string or null.` };
-        }
-        const trimmedCve = record.cve_id.trim();
-        if (trimmedCve) {
-          if (!isValidCveId(trimmedCve)) {
-            return { error: `Item #${i + 1}: cve_id must match CVE-YYYY-NNNN.` };
-          }
-          cveId = trimmedCve;
-        }
-      }
-
-      validated.push({
-        source_label: sourceLabel,
-        observed_at: observedDate.toISOString(),
-        summary,
-        source_reference: sourceRef,
-        cve_id: cveId
-      });
-    }
-
-    return { items: validated };
-  }
-
   async function handleBulkIngest(e: SubmitEvent) {
     e.preventDefault();
     const check = validateIngestBatch(ingestJson);
-    if (check.error || !check.items) {
-      ingestModalError = check.error ?? 'Invalid payload.';
+    if (!check.ok) {
+      ingestModalError = check.error;
       return;
     }
 
@@ -349,7 +220,7 @@
     ingestModalError = null;
     notice = null;
     try {
-      const res = await ingestFindingsBatch(check.items);
+      const res = await ingestFindingsBatch(check.findings);
       showIngestModal = false;
       ingestJson = '';
       notice = `Ingested ${res.ingested} finding${res.ingested === 1 ? '' : 's'} into ${res.storage}.`;
