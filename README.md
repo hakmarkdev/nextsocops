@@ -38,15 +38,23 @@ The model guide includes the winning adapter ID, export commands, GGUF checksum 
 
 Preview the project guide with `python3 -m http.server --directory pages 8000` and open `http://localhost:8000`. For publication, select **Settings → Pages → Source → GitHub Actions**. Pushes to `main` that change `pages/` or the publishing workflow deploy the contents of `pages/`. You can also run the workflow manually. [Static site source](pages/index.html) · [Publishing workflow](.github/workflows/pages.yml)
 
+## Repository structure
+
+- `api/src/`: Rust/Axum API and worker split into `auth/`, `domain/`, `storage/`, `routes/`, `providers/`, and `worker/`, alongside `error.rs`, `extractors.rs`, and `shutdown.rs`
+- `web/`: SvelteKit 2 + TypeScript + Tailwind console and Playwright E2E suite
+- `infra/`: Keycloak realm configuration and ClickHouse OSS schema and memory limits
+- `eval/` & `distillabs-slm-nextsocops-m1/`: product routing harness and fine-tuned Qwen3.5-4B model guide
+- `docs/` & `pages/`: architecture/operations guides and GitHub Pages site
+
 ## Testing & Verification Suite
 
-On pushes and pull requests, the [unit workflow](.github/workflows/unit-tests.yml) checks Svelte and TypeScript and runs Vitest alongside the Rust and Python suites. A separate [end-to-end workflow](.github/workflows/e2e-tests.yml) builds the console and API, starts PostgreSQL, ClickHouse and Keycloak, provisions demo accounts and runs Playwright in Chromium. These browser scenarios use no external AI credentials.
+On pushes and pull requests, the [unit workflow](.github/workflows/unit-tests.yml) checks Rust formatting and Clippy lints (`-D warnings`), Svelte and TypeScript diagnostics, and Vitest alongside the Rust and Python unit suites. A separate [end-to-end workflow](.github/workflows/e2e-tests.yml) builds the console and API, starts PostgreSQL, ClickHouse and Keycloak, provisions demo accounts and runs Playwright in Chromium. These browser scenarios use no external AI credentials.
 
 ### Fast Offline / Mock Suites (No Live Database Required)
 
 | Suite | Command | What It Verifies |
 | --- | --- | --- |
-| **Rust Unit & Mock-HTTP Tests** | `cd api && cargo test --locked --lib --bins` | Config redaction/validation, OIDC/CSRF guards, privacy filter, outbox batching, ClickHouse mock HTTP |
+| **Rust Format, Clippy & Unit Tests** | `cd api && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked --lib --bins` | Formatting, zero-warning lints, config redaction/validation, OIDC/CSRF guards, privacy filter, outbox batching, ClickHouse mock HTTP |
 | **Web Unit Tests (Vitest)** | `cd web && npm test` | Handoff draft/citation utilities and telemetry/ingest validation helpers |
 | **Web Typecheck** | `cd web && npm run check` | `svelte-kit sync` + `svelte-check` TypeScript and Svelte diagnostics |
 | **ClickHouse Infra Config Tests** | `python3 -m unittest infra/clickhouse/test_infra_config.py` | ClickHouse 4 GiB limits XML and single-node schema DDL invariants |

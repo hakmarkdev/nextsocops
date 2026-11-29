@@ -45,9 +45,9 @@
   <section id="implementation">
     <p class="eyebrow">Implementation</p><h2>From finding to handoff</h2>
     <div class="rows">
-      <article><h3>Collect the evidence</h3><div><p>Analysts can ingest up to 1,000 findings per request, search them, and link selected findings to a case. The team summary reports finding volume and median and 95th-percentile handoff acknowledgment times.</p><code>POST /api/findings/ingest</code></div></article>
-      <article><h3>Assess applicability</h3><div><p>The analyst approves public query terms. The worker checks Tavily advisories and CISA’s Known Exploited Vulnerabilities catalog. The local Qwen3.5-4B extractor cites finding and advisory IDs and identifies missing facts. Decision 1 can route a draft for deeper Gemini review.</p><code>api/src/providers/worker_engine.rs</code></div></article>
-      <article><h3>Transfer ownership</h3><div><p>Each publication names the revision the analyst edited. A competing update returns a conflict and the editor preserves the draft. The incoming assignee acknowledges a specific revision, leaving a receipt for the outgoing shift.</p><code>api/src/handoffs.rs</code></div></article>
+      <article><h3>Collect the evidence</h3><div><p>Analysts can ingest up to 1,000 findings per request, search them, and link selected findings to a case. The team summary reports finding volume and median and 95th-percentile handoff acknowledgment times.</p><code>POST /api/findings/ingest · api/src/routes/findings.rs · api/src/storage/outbox.rs</code></div></article>
+      <article><h3>Assess applicability</h3><div><p>The analyst approves public query terms. The worker checks Tavily advisories and CISA’s Known Exploited Vulnerabilities catalog. The local Qwen3.5-4B extractor cites finding and advisory IDs and identifies missing facts. Decision 1 can route a draft for deeper Gemini review.</p><code>api/src/worker/mod.rs · api/src/worker/executor.rs · api/src/providers/</code></div></article>
+      <article><h3>Transfer ownership</h3><div><p>Each publication names the revision the analyst edited. A competing update returns a conflict and the editor preserves the draft. The incoming assignee acknowledges a specific revision, leaving a receipt for the outgoing shift.</p><code>api/src/routes/handoffs.rs · api/src/domain/</code></div></article>
     </div>
   </section>
   <section id="configuration">

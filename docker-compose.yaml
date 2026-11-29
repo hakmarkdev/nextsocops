@@ -76,7 +76,7 @@ services:
     working_dir: /workspace/api
     init: true
     volumes:
-      - ./api:/workspace/api:ro
+      - ./api:/workspace/api
       - cargo_target:/workspace/api/target
       - cargo_registry:/usr/local/cargo/registry
     env_file:

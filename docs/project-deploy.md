@@ -5,7 +5,7 @@
 NextSOCOps uses a **Hybrid PostgreSQL + ClickHouse OSS** architecture:
 
 - **PostgreSQL 19.0 (system of record):** Owns team membership and sessions, cases, case-finding links, shift handoff revisions/acknowledgment receipts, investigation job leases, and the transactional outbox.
-- **ClickHouse OSS 26.11.5.8 (analytics & high-volume telemetry):** Stores high-volume `findings`, `case_events`, `investigation_sources`, and `investigation_metrics` in single-node `MergeTree` / `ReplacingMergeTree` tables (memory capped to 4 GiB in `infra/clickhouse/config.d/limits.xml`).
+- **ClickHouse OSS 26.11.5.8 (analytics & high-volume telemetry):** Stores high-volume `findings`, `case_events`, `investigation_sources`, and `investigation_metrics` in single-node `ReplacingMergeTree` tables (memory capped to 4 GiB in `infra/clickhouse/config.d/limits.xml`).
 - **Data flow:** With ClickHouse enabled, the API runs a relay that flushes PostgreSQL outbox records to ClickHouse. Team-scoped finding search and analytics use PostgreSQL when the flag is disabled.
 - **Play UI & Readiness:** ClickHouse exposes its built-in HTTP Play UI at `http://localhost:8123/play` (loopback-only). `GET /readyz` concurrently checks PostgreSQL and ClickHouse (when `ENABLE_CLICKHOUSE=true`), returning `503` if either required dependency is unreachable.
 
@@ -132,8 +132,8 @@ done
 python3 -m unittest discover -s eval
 python3 -m unittest discover -s infra/clickhouse
 
-# Rust unit tests
-(cd api && cargo test --locked --lib --bins)
+# Rust formatting, lint checks, and unit tests
+(cd api && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked --lib --bins)
 
 # Integration tests reset tables. Set TEST_DATABASE_URL to a dedicated disposable database.
 (cd api && TEST_DATABASE_URL="${TEST_DATABASE_URL:?Set a disposable database URL}" cargo test --locked -- --test-threads=1)
