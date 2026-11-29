@@ -10,9 +10,11 @@ Standalone single-team SOC case, shift-handoff, and AI-assisted CVE investigatio
 ## Architecture
 
 ```text
-Browser (SvelteKit static) → NextSOCOps API (Rust / Axum) → PostgreSQL 16
+Browser (SvelteKit static) → NextSOCOps API (Rust / Axum) → PostgreSQL 16 (system of record + outbox)
                                     ↕                              ↕
-                            OIDC (Keycloak)              Investigation Worker
+                            OIDC (Keycloak)              ClickHouse OSS 25.3 (findings, events, KPIs)
+                                                                   ↕
+                                                         Investigation Worker
                                                            → Tavily Search
                                                            → CISA KEV JSON cache
                                                            → distil labs SLM (llama-server / API)
@@ -20,13 +22,16 @@ Browser (SvelteKit static) → NextSOCOps API (Rust / Axum) → PostgreSQL 16
                                                            → Gemini 4 Neon (ENABLE_NEON=true)
 ```
 
+- **Hybrid PostgreSQL + ClickHouse OSS:** PostgreSQL 16 owns transactional state (auth, cases, handoff revisions/receipts, outbox), while ClickHouse OSS (`http://localhost:8123/play` Play UI) stores high-volume findings, case event logs, investigation sources/metrics, and SOC KPI analytics.
+
 ## Quick Start (Local Development)
 
 1. Copy `.env.example` to `.env` and optionally fill in provider keys (`TAVILY_API_KEY`, `GCP_GEMINI_API_KEY`).
-2. Start local infrastructure (PostgreSQL 16 + Keycloak OIDC realm, bound to `127.0.0.1`):
+2. Start local infrastructure (PostgreSQL 16, ClickHouse OSS 25.3, and Keycloak OIDC realm, bound to `127.0.0.1`):
    ```bash
    docker compose up -d --wait
    ```
+   Verify `/readyz` (`http://localhost:3000/readyz`) once the API is running, or open the ClickHouse Play UI at `http://localhost:8123/play`.
 3. Build the static SvelteKit console bundle (served by Axum on the same origin):
    ```bash
    (cd web && npm ci && npm run check && npm run build)

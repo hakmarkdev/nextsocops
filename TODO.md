@@ -112,7 +112,7 @@ Every phase and sub-bullet below maps to **one atomic Conventional Commit**. Che
 
 - [x] `docs: add Phase 6 Hybrid PostgreSQL + ClickHouse OSS roadmap to TODO.md`
   - Append Phase 6 commit-by-commit checklist to `TODO.md`.
-- [ ] `chore(infra): add ClickHouse OSS service, config, and init schema to Docker Compose`
+- [x] `chore(infra): add ClickHouse OSS service, config, and init schema to Docker Compose`
   - Add ClickHouse 25.3-alpine, 4 GiB limits.xml, single-node MergeTree/ReplacingMergeTree initdb schema, Python config unit test, and env/deploy docs.
 - [ ] `feat(clickhouse): add typed ClickHouse HTTP client, config settings, and /readyz check`
   - Add `ClickHouseClient`, config settings/validation/redaction, startup `ensure_schema`, concurrent `/readyz` ping, and unit/mock-HTTP tests.

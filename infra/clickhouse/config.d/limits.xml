@@ -1,0 +1,8 @@
+<clickhouse>
+    <max_server_memory_usage>4294967296</max_server_memory_usage>
+    <mark_cache_size>268435456</mark_cache_size>
+    <query_thread_log remove="1"/>
+    <trace_log remove="1"/>
+    <metric_log remove="1"/>
+    <asynchronous_metric_log remove="1"/>
+</clickhouse>
