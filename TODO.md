@@ -33,7 +33,7 @@ Every phase and sub-bullet below maps to **one atomic Conventional Commit**. Che
   - Create `api/Cargo.toml`, `api/Cargo.lock`, `api/src/lib.rs`, `api/src/main.rs`, `api/src/config.rs`, `api/src/db.rs` with typed env config (`ENABLE_NEON`, OIDC, DB, provider URLs) and structured tracing (redacting payloads/secrets).
 - [x] `feat(api): add /healthz liveness and /readyz PostgreSQL readiness endpoints`
   - Expose unauthenticated `GET /healthz` (`200`) and `GET /readyz` (`200` / `503` on DB connectivity failure).
-- [ ] `feat(auth): implement OIDC PKCE login, session cookies, and CSRF/Origin protection`
+- [x] `feat(auth): implement OIDC PKCE login, session cookies, and CSRF/Origin protection`
   - Implement `api/src/auth.rs`: `GET /api/auth/login`, `GET /api/auth/callback`, `POST /api/auth/logout`, `GET /api/session`; PKCE + state + nonce validation; server-hashed opaque session tokens in `HttpOnly`, `SameSite=Lax` cookies; `active = true` recheck; `X-CSRF-Token` + `Origin` enforcement (`403` on mismatch).
 - [ ] `feat(cli): add operator provision binary for team and OIDC member bindings`
   - Create `api/src/bin/provision.rs` to create/idempotently update the SOC team and bind OIDC `issuer` + `subject` identities to `analyst` or `reader` roles.

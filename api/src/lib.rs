@@ -1,3 +1,4 @@
+pub mod auth;
 pub mod config;
 pub mod db;
 
@@ -15,6 +16,7 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub db: PgPool,
     pub http: reqwest::Client,
+    pub oidc: auth::OidcCache,
 }
 
 impl AppState {
@@ -27,6 +29,7 @@ impl AppState {
             config: Arc::new(config),
             db,
             http,
+            oidc: auth::OidcCache::default(),
         }
     }
 }
@@ -35,6 +38,7 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
+        .merge(auth::router())
         .with_state(state)
 }
 
