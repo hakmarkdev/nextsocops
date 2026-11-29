@@ -61,7 +61,7 @@ Every phase and sub-bullet below maps to **one atomic Conventional Commit**. Che
   - Create `web/package.json`, `web/package-lock.json`, `web/tsconfig.json`, `web/vite.config.ts`, `web/svelte.config.js` (`adapter-static`, `fallback: 'index.html'`), `web/components.json`, `web/src/app.html`, `web/src/routes/+layout.ts` (`ssr = false`), `web/src/routes/+layout.svelte`, and `web/src/styles.css`.
 - [x] `feat(api): serve static SvelteKit bundle with SPA fallback on non-/api routes`
   - Configure Axum to serve `web/build` on one origin with `index.html` fallback for non-`/api/*` GET requests while preserving JSON `404` on unknown `/api/*` paths.
-- [ ] `feat(web): add typed API client with CSRF header and session state handling`
+- [x] `feat(web): add typed API client with CSRF header and session state handling`
   - Implement `web/src/lib/api.ts` handling same-origin session bootstrap (`/api/session`), `X-CSRF-Token` injection on mutations, and typed `401`/`403`/`409`/`422`/`429` error responses.
 - [ ] `feat(web): implement SOC case queue view with filters and handoff status badges`
   - Implement `web/src/routes/+page.svelte` with **My cases** / assignee / open-closed filters, cursor pagination, new-case modal, and **Awaiting acknowledgment** / **Acknowledged** / **Recipient changed** badges.
