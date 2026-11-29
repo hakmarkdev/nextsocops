@@ -2,6 +2,7 @@ pub mod auth;
 pub mod cases;
 pub mod config;
 pub mod db;
+pub mod handoffs;
 pub mod models;
 pub mod schemas;
 
@@ -43,6 +44,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/readyz", get(readyz))
         .merge(auth::router())
         .merge(cases::router())
+        .merge(handoffs::router())
         .with_state(state)
 }
 
