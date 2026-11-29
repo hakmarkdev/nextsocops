@@ -95,7 +95,7 @@ Every phase and sub-bullet below maps to **one atomic Conventional Commit**. Che
 
 - [x] `feat(eval): port Milestone 1 scorer and add 30 held-out product evaluation cases`
   - Create `eval/README.md`, `eval/cases.jsonl` (30 held-out synthetic cases across scenario families), and `eval/score.py` supporting the 5 ablation arms (evidence-only SLM, Tavily+SLM, Tavily+Neon, Tavily+SLM+Decision 1+selective Neon, rules-only router).
-- [ ] `test(api): add auth, tenant isolation, CSRF, and case management integration tests`
+- [x] `test(api): add auth, tenant isolation, CSRF, and case management integration tests`
   - Create `api/tests/test_auth_cases.rs` covering OIDC session lifecycle, inactive member rejection, `reader` vs `analyst` permissions, cross-team `404` isolation, CSRF/Origin `403`, and case/finding mutations.
 - [ ] `test(api): add handoff concurrency, idempotency, and acknowledgment integration tests`
   - Create `api/tests/test_handoffs.rs` covering concurrent publish races, identical retry (`200`), conflicting `request_id` (`409`), reassignment/superseded receipt rules, and detached-finding masking.
