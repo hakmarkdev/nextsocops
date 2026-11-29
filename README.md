@@ -4,6 +4,7 @@ Standalone single-team SOC case, shift-handoff, and AI-assisted CVE investigatio
 
 - **Design specification:** [docs/final-impl.md](docs/final-impl.md)
 - **Product overview:** [docs/final hackathon-idea.md](docs/final%20hackathon-idea.md)
+- **Deployment runbook:** [docs/deploy.md](docs/deploy.md)
 - **Commit-by-commit roadmap:** [TODO.md](TODO.md)
 
 ## Architecture
@@ -21,20 +22,29 @@ Browser (SvelteKit static) → NextSOCOps API (Rust / Axum) → PostgreSQL 16
 
 ## Quick Start (Local Development)
 
-1. Copy `.env.example` to `.env` and fill in your provider keys (`TAVILY_API_KEY`, `GCP_GEMINI_API_KEY`).
-2. Start infrastructure (PostgreSQL + local Keycloak OIDC realm):
+1. Copy `.env.example` to `.env` and optionally fill in provider keys (`TAVILY_API_KEY`, `GCP_GEMINI_API_KEY`).
+2. Start local infrastructure (PostgreSQL 16 + Keycloak OIDC realm, bound to `127.0.0.1`):
    ```bash
-   docker compose up -d
+   docker compose up -d --wait
    ```
-3. Run the Rust API (from `api/`):
+3. Build the static SvelteKit console bundle (served by Axum on the same origin):
    ```bash
-   cargo run --bin nextsocops-api
+   (cd web && npm ci && npm run check && npm run build)
    ```
-4. For local offline SLM inference on 16 GB Apple Silicon, always pass `-c 4096 -np 1` to `llama-server` to prevent KV-cache swap:
+4. Apply SQLx migrations, provision the SOC team + 3 local Keycloak accounts, and seed synthetic cases:
    ```bash
-   llama-server -m nextsocops-4b-it2.gguf --jinja -c 4096 -np 1 \
-     --host 127.0.0.1 --port 8080 \
+   (cd api && cargo run --bin provision -- dev-keycloak && cargo run --bin seed)
+   ```
+5. Start local offline SLM inference (on 16 GB Apple Silicon, always pass `-c 4096 -np 1` to `llama-server` to prevent KV-cache swap):
+   ```bash
+   llama-server -m hackathon-mds/distil-hackathon/nextsocops-m1/nextsocops-4b-it2.gguf \
+     --jinja -c 4096 -np 1 --host 127.0.0.1 --port 8080 \
      --chat-template-kwargs '{"enable_thinking": false}'
+   ```
+6. Start the REST API + SPA server and the investigation worker (in separate terminals):
+   ```bash
+   (cd api && cargo run --bin nextsocops-api)
+   (cd api && cargo run --bin worker)
    ```
 
 ## Milestone 1 (Offline Evidence Extractor)
