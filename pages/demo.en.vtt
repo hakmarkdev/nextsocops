@@ -1,0 +1,52 @@
+WEBVTT
+
+00:00.450 --> 00:04.266
+Alice has an OpenSSH alert to triage before her shift ends.
+
+00:04.266 --> 00:07.255
+The inventory confirms the service is running.
+
+00:07.255 --> 00:09.735
+But is this particular host affected?.
+
+00:12.090 --> 00:15.482
+Alice chooses OpenSSH and reviews the exact query.
+
+00:15.482 --> 00:21.268
+In a connected investigation, Tavily searches for public advisories using these terms.
+
+00:21.268 --> 00:26.056
+The worker also checks CISA’s known exploited vulnerabilities catalog.
+
+00:28.410 --> 00:34.399
+Here’s the actual output from our four-billion-parameter model, fine-tuned with distil labs.
+
+00:34.399 --> 00:45.347
+Given the saved finding and two advisory excerpts, it returns unknown, cites all three records, and asks for the installed OpenSSH version and operating system release.
+
+00:47.730 --> 00:51.639
+In connected mode, Gemini Decision One helps route the draft.
+
+00:51.639 --> 00:56.179
+Alice can request a deeper critique from Gemini Four Neon when enabled.
+
+00:56.179 --> 01:00.152
+The analyst reviews the evidence before publishing a handoff.
+
+01:02.530 --> 01:05.426
+Alice turns the missing facts into a handoff.
+
+01:05.426 --> 01:12.791
+On the left, she asks Bob to collect the package version and operating system release, then publishes revision one.
+
+01:15.170 --> 01:20.429
+On the right, Bob refreshes, reads the next action, and acknowledges the revision.
+
+01:20.429 --> 01:23.217
+Alice can now see his name on the receipt.
+
+01:25.570 --> 01:28.723
+Carol opens the same case with read-only access.
+
+01:28.723 --> 01:33.163
+She can see the evidence, the next action, and who acknowledged it.

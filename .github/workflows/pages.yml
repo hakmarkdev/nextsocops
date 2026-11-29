@@ -5,6 +5,7 @@ on:
     paths:
       - 'pages/**'
       - 'docs/soc_operators.mp4'
+      - 'docs/demo.mp4'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -26,7 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: actions/configure-pages@v6
-      - name: Prepare static files including the linked video
+      - name: Prepare static files including the linked videos
         run: cp -RL pages "$RUNNER_TEMP/site"
       - uses: actions/upload-pages-artifact@v5
         with:

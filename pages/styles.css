@@ -53,7 +53,7 @@ figcaption span, .legend, .layer { color: var(--muted); }
 .blip.a { left: 26%; top: 27%; }.blip.b { left: 65%; top: 64%; }.blip.c { left: 22%; top: 70%; }
 .blip.c:before, .legend span:last-child i { background: #c6d1cb; border-radius: 0; transform: rotate(45deg); }
 .legend { gap: 1.3rem; }.legend span { gap: .45rem; }
-.operators-video { display: block; width: 100%; height: auto; margin-bottom: clamp(2rem, 5vw, 4rem); border-radius: .55rem; background: #000; }
+.project-video { display: block; width: 100%; height: auto; margin-bottom: clamp(2rem, 5vw, 4rem); border-radius: .55rem; background: #000; }
 section { padding: 3.6rem 0; border-top: 1px solid var(--edge); }
 .summary { max-width: 75ch; margin-bottom: 1.7rem; }
 .stack { display: grid; grid-template-columns: repeat(4, 1fr); }

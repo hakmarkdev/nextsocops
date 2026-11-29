@@ -45,7 +45,7 @@ The model guide includes the winning adapter ID, export commands, GGUF checksum 
 
 ## GitHub Pages
 
-Preview the project guide with `python3 -m http.server --directory pages 8000` and open `http://localhost:8000`. For publication, select **Settings → Pages → Source → GitHub Actions**. Pushes to `main` that change `pages/`, `docs/soc_operators.mp4`, or the publishing workflow deploy the contents of `pages/`. You can also run the workflow manually. [Static site source](pages/index.html) · [Publishing workflow](.github/workflows/pages.yml)
+Preview the project guide with `python3 -m http.server --directory pages 8000` and open `http://localhost:8000`. For publication, select **Settings → Pages → Source → GitHub Actions**. Pushes to `main` that change `pages/`, `docs/demo.mp4`, `docs/soc_operators.mp4`, or the publishing workflow deploy the contents of `pages/`. You can also run the workflow manually. [Static site source](pages/index.html) · [Publishing workflow](.github/workflows/pages.yml)
 
 ## Repository structure
 
