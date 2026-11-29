@@ -3,7 +3,7 @@
 .env.*
 !.env.example
 
-# Database backups from docs/deploy.md
+# Database backups from docs/project-deploy.md
 nextsocops-backup.dump
 clickhouse-*.native
 

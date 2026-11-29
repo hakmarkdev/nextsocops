@@ -34,12 +34,12 @@
   </div>
   <section id="architecture">
     <p class="eyebrow">System architecture</p><h2>Inside the console</h2>
-    <p class="summary">Axum serves the static SvelteKit interface and its API on one origin. PostgreSQL owns the case record. Separate processes handle telemetry delivery and investigation work.</p>
+    <p class="summary">In Docker Compose, Vite serves the console and proxies requests to the Rust API. In host mode, Axum serves the built console and API on one origin. PostgreSQL holds the case record.</p>
     <div class="stack">
       <article><span class="layer">Interface</span><h3>SvelteKit</h3><p>TypeScript and Tailwind CSS power the case queue, finding search, handoff editor and investigation panel.</p></article>
       <article><span class="layer">API &amp; identity</span><h3>Rust / Axum</h3><p>Keycloak authenticates analysts through OIDC with PKCE. The API checks sessions, team membership and mutation permissions.</p></article>
-      <article><span class="layer">Persistence</span><h3>PostgreSQL + ClickHouse</h3><p>SQLx transactions commit workflow state and outbox rows together. A relay copies telemetry to ClickHouse for search and team-level metrics.</p></article>
-      <article><span class="layer">Investigation worker</span><h3>Tokio + llama.cpp</h3><p>A Rust worker leases queued runs from PostgreSQL, gathers advisory evidence and requests a structured draft from the configured model endpoint.</p></article>
+      <article><span class="layer">Persistence</span><h3>PostgreSQL + ClickHouse</h3><p>SQLx transactions commit workflow state and outbox rows together. A background task in the API relays telemetry to ClickHouse for search and team-level metrics.</p></article>
+      <article><span class="layer">Investigation worker</span><h3>Tokio + llama.cpp</h3><p>The optional Rust worker leases queued runs from PostgreSQL, gathers advisory evidence and requests a structured draft from the configured model endpoint.</p></article>
     </div>
   </section>
   <section id="implementation">
@@ -52,7 +52,7 @@
   </section>
   <section id="configuration">
     <p class="eyebrow">Configuration</p><h2>Run it locally</h2>
-    <p class="summary">Start with Docker Compose. The case and handoff workflow runs locally without AI provider keys. Run these commands from the repository root, then open <code>http://localhost:3000</code>.</p>
+    <p class="summary">Start with Docker Compose v2.24 or newer. The Rust and Node.js development containers use Debian 13 Trixie. The case and handoff workflow runs locally without AI provider keys. Run these commands from the repository root, then open <code>http://localhost:3000</code>.</p>
     <div class="terminal"><div class="term-title">Local console setup</div><pre><code>test -f .env || cp .env.example .env
 docker compose up -d --wait
 docker compose exec backend target/debug/seed</code></pre></div>
@@ -60,7 +60,7 @@ docker compose exec backend target/debug/seed</code></pre></div>
     <p class="summary">The values below come from the example environment. Expand a setting for its effect.</p>
     <details open><summary><code>ENABLE_CLICKHOUSE</code><span>true</span></summary><p>Enables ClickHouse-backed search and analytics on the local HTTP endpoint at port 8123. Set it to false to use PostgreSQL for those queries.</p></details>
     <details><summary><code>ENABLE_INVESTIGATIONS</code><span>true</span></summary><p>Allows new investigation requests. To process them, start <code>docker compose --profile investigations up -d worker</code> from the repository root. Set the flag to false to pause new submissions.</p></details>
-    <details><summary><code>SLM_BASE_URL</code><span>local endpoint</span></summary><p>Defaults to <code>http://127.0.0.1:8080/v1</code>. Start a compatible llama-server with the selected GGUF weights. <code>SLM_MODEL</code> identifies the model to request. In Compose, use DOCKER_SLM_BASE_URL for the container-accessible model endpoint.</p></details>
+    <details><summary><code>SLM_BASE_URL</code><span>local endpoint</span></summary><p>A host-run worker defaults to <code>http://127.0.0.1:8080/v1</code>. The Compose worker uses <code>http://host.docker.internal:8080/v1</code> by default. Set <code>DOCKER_SLM_BASE_URL</code> to override it. Start llama-server separately with the selected GGUF weights.</p></details>
     <details><summary><code>ENABLE_NEON</code><span>false</span></summary><p>Enables Gemini critique for escalated investigations. Supply <code>GCP_GEMINI_API_KEY</code> for connected Gemini calls and <code>TAVILY_API_KEY</code> for live advisory searches in the server environment.</p></details>
   </section>
 </main>

@@ -11,6 +11,8 @@ NextSOCOps uses a **Hybrid PostgreSQL + ClickHouse OSS** architecture:
 
 Copy `.env.example` to `.env` and set server-side credentials (never expose provider keys to the browser):
 
+The table shows host-run values from `.env.example`. Compose overrides service addresses inside the backend and worker containers.
+
 | Variable | Example environment | Purpose |
 | --- | --- | --- |
 | `DATABASE_URL` | `postgres://nextsocops:nextsocops@127.0.0.1:5432/nextsocops` | Primary PostgreSQL 19.0 database (system of record & transactional outbox) |
@@ -55,9 +57,10 @@ The optional worker shares the API's compiled binaries. Restart it after rebuild
 
 ### Run the application on the host
 
-For a static build served by Axum, start only the infrastructure services, then run the local tools.
+For a static build served by Axum, run the API on the host. If you are switching from the Compose application, stop its frontend, backend and worker first to release port 3000 and avoid competing workers.
 
 ```bash
+test -f .env || cp .env.example .env
 docker compose up -d --wait postgres clickhouse keycloak
 (cd web && npm ci && npm run build)
 (cd api && cargo run --bin provision -- dev-keycloak && cargo run --bin seed)
@@ -81,7 +84,7 @@ Verify health endpoints and ClickHouse Play UI:
 curl -sf http://localhost:3000/healthz
 curl -sf http://localhost:3000/readyz
 # Optional: verify ClickHouse HTTP ping directly or open http://localhost:8123/play
-curl -sf "http://127.0.0.1:8123/?query=SELECT%201"
+curl -sf http://127.0.0.1:8123/ping
 ```
 
 ## 3. Restart Persistence Verification
@@ -89,7 +92,7 @@ curl -sf "http://127.0.0.1:8123/?query=SELECT%201"
 ```bash
 docker compose restart postgres clickhouse
 # Confirm /readyz recovers to 200 and existing cases, handoff revisions, receipts, and ClickHouse rows persist
-curl -sf http://localhost:3000/readyz
+curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://localhost:3000/readyz
 ```
 
 ## 4. PostgreSQL & ClickHouse Backup & Restore
@@ -125,8 +128,9 @@ done
 ## 5. Automated Verification Commands
 
 ```bash
-# ClickHouse infrastructure & schema config unit tests
-python3 -m unittest infra/clickhouse/test_infra_config.py
+# Evaluation scorer and ClickHouse configuration tests
+python3 -m unittest discover -s eval
+python3 -m unittest discover -s infra/clickhouse
 
 # Rust unit tests
 (cd api && cargo test --locked --lib --bins)

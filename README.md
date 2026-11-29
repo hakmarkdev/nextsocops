@@ -4,13 +4,13 @@ A single-team SOC case console for evidence-backed shift handoffs and CVE triage
 
 - [Project scope and demo journeys](docs/project-scope.md)
 - [Architecture and implementation](docs/project-implementation.md)
-- [Deployment and configuration](docs/deploy.md)
+- [Deployment and configuration](docs/project-deploy.md)
 - [Offline model, acquisition and reproduction](distillabs-slm-nextsocops-m1/README.md)
 - [Product evaluation harness](eval/README.md)
 
 ## Try the console
 
-From the repository root, start the development stack and load the synthetic cases. Docker Compose runs PostgreSQL 19.0, ClickHouse 26.11.5.8, Keycloak, the Rust API and the Vite frontend. The first start downloads and compiles dependencies.
+From the repository root, start the development stack and load the synthetic cases. Docker Compose v2.24 or newer runs PostgreSQL 19.0, ClickHouse 26.11.5.8, Keycloak, the Rust API and the Vite frontend. The Rust and Node.js development containers use Debian 13 Trixie. The first start downloads and compiles dependencies.
 
 ```bash
 test -f .env || cp .env.example .env
@@ -18,7 +18,7 @@ docker compose up -d --wait
 docker compose exec backend target/debug/seed
 ```
 
-Open **http://localhost:3000**. Svelte edits reload in the browser. After editing Rust, run `docker compose restart backend` to rebuild and restart the API. The optional investigation worker, infrastructure-only setup and upgrade instructions are in the [deployment guide](docs/deploy.md).
+Open **http://localhost:3000**. Svelte edits reload in the browser. After editing Rust, run `docker compose restart backend` to rebuild and restart the API. The optional investigation worker, infrastructure-only setup and upgrade instructions are in the [deployment guide](docs/project-deploy.md).
 
 ### Local demo accounts
 
@@ -36,7 +36,7 @@ The model guide includes the winning adapter ID, export commands, GGUF checksum 
 
 ## GitHub Pages
 
-Preview the project guide with `python3 -m http.server --directory pages 8000` and open `http://localhost:8000`. For publication, select **Settings → Pages → Source → GitHub Actions**. Changes to the site on `main` trigger the Pages workflow. [Static site source](pages/index.html)
+Preview the project guide with `python3 -m http.server --directory pages 8000` and open `http://localhost:8000`. For publication, select **Settings → Pages → Source → GitHub Actions**. Pushes to `main` that change `pages/` or the publishing workflow deploy the contents of `pages/`. You can also run the workflow manually. [Static site source](pages/index.html) · [Publishing workflow](.github/workflows/pages.yml)
 
 ## Testing & Verification Suite
 
@@ -54,9 +54,11 @@ On pushes and pull requests, the [unit workflow](.github/workflows/unit-tests.ym
 | **Eval Fixture Validation** | `python3 eval/score.py --validate-fixtures` | Structural validity of all 30 held-out cases in `eval/cases.jsonl` |
 | **Compose Config Check** | `docker compose config --quiet` | `docker-compose.yaml` schema and variable interpolation validity |
 
-### Full Live-Stack Suites (Requires Running Compose Stack + API)
+### Integration and browser tests
+
+Create a disposable PostgreSQL database named `nextsocops_test` for the Rust suite. For the browser suite, start and seed the console first, then install the test dependencies with `(cd web && npm ci && npx playwright install chromium)`.
 
 | Suite | Command | What It Verifies |
 | --- | --- | --- |
-| **DB-Backed Rust Integration Tests** | `cd api && TEST_DATABASE_URL=postgres://nextsocops:nextsocops@127.0.0.1:5432/nextsocops_test cargo test --locked -- --test-threads=1` | Full PostgreSQL + ClickHouse hybrid endpoints, handoff concurrency, worker leases (use a dedicated `nextsocops_test` DB since tests reset tables) |
+| **DB-Backed Rust Integration Tests** | `cd api && TEST_DATABASE_URL=postgres://nextsocops:nextsocops@127.0.0.1:5432/nextsocops_test cargo test --locked -- --test-threads=1` | Real PostgreSQL transactions, mock ClickHouse HTTP responses, handoff concurrency and worker leases. The tests reset database tables. |
 | **Playwright E2E Browser Suite** | `cd web && npx playwright test` | Two-analyst shift handoff, `409` conflict recovery, reader permissions, bulk ingest, investigation preview, and closing/reopening a case across reloads |
