@@ -178,9 +178,16 @@ pub async fn send_json(
     include_csrf: bool,
     body: Option<Value>,
 ) -> (StatusCode, Value) {
-    let (status, _, bytes) =
-        send_request_raw(app, method, uri, session, include_csrf, body.map(|v| v.to_string()), &[])
-            .await;
+    let (status, _, bytes) = send_request_raw(
+        app,
+        method,
+        uri,
+        session,
+        include_csrf,
+        body.map(|v| v.to_string()),
+        &[],
+    )
+    .await;
     let json_val = if bytes.is_empty() {
         Value::Null
     } else {
@@ -223,7 +230,13 @@ pub async fn send_request_raw(
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let headers = resp.headers().clone();
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes().to_vec();
+    let bytes = resp
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes()
+        .to_vec();
     (status, headers, bytes)
 }
 
@@ -382,7 +395,10 @@ async fn mock_token(
                 || form.redirect_uri != "http://localhost:3000/api/auth/callback"
                 || pkce_s256_challenge(&form.code_verifier) != expected_code_challenge
             {
-                return (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid_grant" })))
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "invalid_grant" })),
+                )
                     .into_response();
             }
 

@@ -1,6 +1,9 @@
+use crate::error::ParseEnumError;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::fmt;
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Mutex, RwLock};
@@ -41,11 +44,66 @@ pub enum KevStatus {
 }
 
 impl KevStatus {
-    pub fn as_str(&self) -> &'static str {
+    pub const fn as_str(&self) -> &'static str {
         match self {
             KevStatus::Listed => "listed",
             KevStatus::NotListedAsOfCheck => "not_listed_as_of_check",
             KevStatus::Unverified => "unverified",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "listed" => Some(KevStatus::Listed),
+            "not_listed_as_of_check" => Some(KevStatus::NotListedAsOfCheck),
+            "unverified" => Some(KevStatus::Unverified),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for KevStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for KevStatus {
+    type Err = ParseEnumError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s).ok_or_else(|| ParseEnumError {
+            kind: "kev_status",
+            value: s.to_string(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum KevFetchError {
+    #[error("kev_timeout")]
+    Timeout,
+    #[error("kev_network_error")]
+    NetworkError,
+    #[error("kev_http_error")]
+    HttpError,
+    #[error("kev_body_too_large")]
+    BodyTooLarge,
+    #[error("kev_stream_error")]
+    StreamError,
+    #[error("kev_parse_error")]
+    ParseError,
+}
+
+impl KevFetchError {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Timeout => "kev_timeout",
+            Self::NetworkError => "kev_network_error",
+            Self::HttpError => "kev_http_error",
+            Self::BodyTooLarge => "kev_body_too_large",
+            Self::StreamError => "kev_stream_error",
+            Self::ParseError => "kev_parse_error",
         }
     }
 }
@@ -202,7 +260,7 @@ impl KevCache {
         &self,
         http: &reqwest::Client,
         timeout: Duration,
-    ) -> Result<HashMap<String, KevEntry>, &'static str> {
+    ) -> Result<HashMap<String, KevEntry>, KevFetchError> {
         let mut resp = http
             .get(self.feed_url.as_str())
             .timeout(timeout)
@@ -210,42 +268,45 @@ impl KevCache {
             .await
             .map_err(|e| {
                 let sanitized = e.without_url();
-                let category = if sanitized.is_timeout() {
-                    "kev_timeout"
+                let err = if sanitized.is_timeout() {
+                    KevFetchError::Timeout
                 } else {
-                    "kev_network_error"
+                    KevFetchError::NetworkError
                 };
-                tracing::warn!(error_category = category, "CISA KEV feed request failed");
-                category
+                tracing::warn!(error_category = err.code(), "CISA KEV feed request failed");
+                err
             })?;
 
         if !resp.status().is_success() {
-            tracing::warn!(status = resp.status().as_u16(), "CISA KEV feed returned non-2xx");
-            return Err("kev_http_error");
+            tracing::warn!(
+                status = resp.status().as_u16(),
+                "CISA KEV feed returned non-2xx"
+            );
+            return Err(KevFetchError::HttpError);
         }
 
         if let Some(len) = resp.content_length() {
             if len as usize > MAX_KEV_FEED_BYTES {
                 tracing::warn!(content_length = len, "CISA KEV feed exceeded size limit");
-                return Err("kev_body_too_large");
+                return Err(KevFetchError::BodyTooLarge);
             }
         }
 
         let mut buf = Vec::new();
         while let Some(chunk) = resp.chunk().await.map_err(|_| {
             tracing::warn!("CISA KEV feed stream error");
-            "kev_stream_error"
+            KevFetchError::StreamError
         })? {
             if buf.len().saturating_add(chunk.len()) > MAX_KEV_FEED_BYTES {
                 tracing::warn!("CISA KEV feed exceeded streaming size limit");
-                return Err("kev_body_too_large");
+                return Err(KevFetchError::BodyTooLarge);
             }
             buf.extend_from_slice(&chunk);
         }
 
         let doc: KevFeedDocument = serde_json::from_slice(&buf).map_err(|_| {
             tracing::warn!("failed to parse CISA KEV JSON catalog");
-            "kev_parse_error"
+            KevFetchError::ParseError
         })?;
 
         Ok(doc
@@ -431,16 +492,15 @@ mod tests {
             classify_advisory_url("https://www.cisa.gov/known-exploited-vulnerabilities-catalog"),
             "cisa_kev"
         );
-        assert_eq!(
-            classify_advisory_url(CISA_KEV_FEED_URL),
-            "cisa_kev"
-        );
+        assert_eq!(classify_advisory_url(CISA_KEV_FEED_URL), "cisa_kev");
         assert_eq!(
             classify_advisory_url("https://www.cisa.gov/news-events/ics-advisories/icsa-24-001-01"),
             "cisa_advisory"
         );
         assert_eq!(
-            classify_advisory_url("https://evil-cisa.gov.example.com/known-exploited-vulnerabilities-catalog"),
+            classify_advisory_url(
+                "https://evil-cisa.gov.example.com/known-exploited-vulnerabilities-catalog"
+            ),
             "vendor_advisory"
         );
     }

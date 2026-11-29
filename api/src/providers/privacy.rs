@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 /// - Email addresses and Active Directory `DOMAIN\user` accounts & UNC paths
 /// - Private/loopback/link-local/CGNAT IPv4 (even underscore-adjacent) and IPv6 literals
 /// - Internal hostnames (case-insensitive)
+#[must_use]
 pub fn sanitize_finding_summary(input: &str) -> String {
     static RE_PEM: OnceLock<Regex> = OnceLock::new();
     static RE_PRIVATE_URL: OnceLock<Regex> = OnceLock::new();
@@ -53,9 +54,8 @@ pub fn sanitize_finding_summary(input: &str) -> String {
             .expect("valid email regex")
     });
 
-    let re_unc = RE_UNC.get_or_init(|| {
-        Regex::new(r"\\\\[A-Za-z0-9._-]+\\[^\s]+").expect("valid unc regex")
-    });
+    let re_unc =
+        RE_UNC.get_or_init(|| Regex::new(r"\\\\[A-Za-z0-9._-]+\\[^\s]+").expect("valid unc regex"));
 
     let re_ad_account = RE_AD_ACCOUNT.get_or_init(|| {
         Regex::new(r"\b[A-Za-z][A-Za-z0-9._-]{1,31}\\[A-Za-z0-9._$-]{2,64}\b")
@@ -160,7 +160,9 @@ mod tests {
             );
         }
         // Product versions remain intact
-        let ver = sanitize_finding_summary("Ubuntu 22.04 LTS host runs OpenSSH 9.6p1 and OpenSSL 3.0.2-0ubuntu1.17");
+        let ver = sanitize_finding_summary(
+            "Ubuntu 22.04 LTS host runs OpenSSH 9.6p1 and OpenSSL 3.0.2-0ubuntu1.17",
+        );
         assert!(ver.contains("OpenSSH 9.6p1"));
         assert!(ver.contains("3.0.2-0ubuntu1.17"));
     }

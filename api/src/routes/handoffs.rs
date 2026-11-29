@@ -244,14 +244,13 @@ async fn get_current_handoff(
         .execute(&mut *tx)
         .await?;
 
-    let case_row = sqlx::query(
-        "SELECT current_assignee_id FROM cases WHERE id = $1 AND team_id = $2",
-    )
-    .bind(case_id)
-    .bind(user.team_id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(ApiError::NotFound)?;
+    let case_row =
+        sqlx::query("SELECT current_assignee_id FROM cases WHERE id = $1 AND team_id = $2")
+            .bind(case_id)
+            .bind(user.team_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(ApiError::NotFound)?;
 
     let current_assignee_id: Option<Uuid> = case_row.try_get("current_assignee_id")?;
     let latest_rev: Option<i32> = sqlx::query_scalar(
@@ -292,14 +291,13 @@ async fn get_handoff_history(
         .execute(&mut *tx)
         .await?;
 
-    let case_row = sqlx::query(
-        "SELECT current_assignee_id FROM cases WHERE id = $1 AND team_id = $2",
-    )
-    .bind(case_id)
-    .bind(user.team_id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(ApiError::NotFound)?;
+    let case_row =
+        sqlx::query("SELECT current_assignee_id FROM cases WHERE id = $1 AND team_id = $2")
+            .bind(case_id)
+            .bind(user.team_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(ApiError::NotFound)?;
     let current_assignee_id: Option<Uuid> = case_row.try_get("current_assignee_id")?;
 
     let limit = clamp_limit(query.limit);
@@ -429,13 +427,12 @@ async fn publish_handoff(
 
     let assignee_id = current_assignee_id.ok_or(ApiError::Conflict("case_unassigned"))?;
 
-    let assignee_active: Option<bool> = sqlx::query_scalar(
-        "SELECT active FROM members WHERE id = $1 AND team_id = $2 FOR SHARE",
-    )
-    .bind(assignee_id)
-    .bind(user.team_id)
-    .fetch_optional(&mut *tx)
-    .await?;
+    let assignee_active: Option<bool> =
+        sqlx::query_scalar("SELECT active FROM members WHERE id = $1 AND team_id = $2 FOR SHARE")
+            .bind(assignee_id)
+            .bind(user.team_id)
+            .fetch_optional(&mut *tx)
+            .await?;
     if assignee_active != Some(true) {
         return Err(ApiError::Conflict("assignee_inactive"));
     }
@@ -731,9 +728,6 @@ mod tests {
         assert_eq!(hydrated[1].source_label, None);
         assert_eq!(hydrated[1].summary, None);
         assert_eq!(hydrated[1].source_reference, None);
-        assert_eq!(
-            hydrated[1].observation,
-            "Earlier observation before detach"
-        );
+        assert_eq!(hydrated[1].observation, "Earlier observation before detach");
     }
 }

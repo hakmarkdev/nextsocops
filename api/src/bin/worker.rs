@@ -1,9 +1,8 @@
 use nextsocops_api::config::Config;
 use nextsocops_api::providers::advisories::KevCache;
+use nextsocops_api::shutdown::shutdown_signal;
 use nextsocops_api::storage::postgres as db;
-use nextsocops_api::worker::{
-    build_worker_http_client, run_worker_loop, WorkerEndpoints,
-};
+use nextsocops_api::worker::{build_worker_http_client, run_worker_until, WorkerEndpoints};
 use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
 
@@ -26,6 +25,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let kev_cache = KevCache::default();
     let endpoints = Arc::new(WorkerEndpoints::from_env());
 
-    run_worker_loop(pool, http, config, kev_cache, endpoints).await;
+    run_worker_until(pool, http, config, kev_cache, endpoints, shutdown_signal()).await;
     Ok(())
 }

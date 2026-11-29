@@ -257,12 +257,7 @@ pub fn escape_like_pattern(raw: &str) -> String {
 pub fn validate_findings_filters(
     query: &ListFindingsQuery,
 ) -> Result<ValidatedFindingsFilter, ApiError> {
-    let q = match query
-        .q
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    let q = match query.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         None => None,
         Some(val) if val.chars().count() > MAX_FINDINGS_SEARCH_Q_CHARS => {
             return Err(ApiError::Unprocessable(format!(
@@ -451,13 +446,12 @@ pub async fn promote_ch_finding_tx(
     .execute(&mut *tx)
     .await?;
 
-    let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM findings WHERE id = $1 AND team_id = $2)",
-    )
-    .bind(row.id)
-    .bind(team_id)
-    .fetch_one(&mut *tx)
-    .await?;
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM findings WHERE id = $1 AND team_id = $2)")
+            .bind(row.id)
+            .bind(team_id)
+            .fetch_one(&mut *tx)
+            .await?;
 
     Ok(exists)
 }
@@ -469,13 +463,12 @@ async fn link_finding(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     // Check Postgres first; if absent and ClickHouse is enabled, fetch from ClickHouse BEFORE
     // acquiring the cases FOR UPDATE lock so no database locks are held across HTTP calls.
-    let pg_has_finding: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM findings WHERE id = $1 AND team_id = $2)",
-    )
-    .bind(finding_id)
-    .bind(user.team_id)
-    .fetch_one(&state.db)
-    .await?;
+    let pg_has_finding: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM findings WHERE id = $1 AND team_id = $2)")
+            .bind(finding_id)
+            .bind(user.team_id)
+            .fetch_one(&state.db)
+            .await?;
 
     let ch_candidate = if !pg_has_finding {
         if let Some(ref ch) = state.clickhouse {
@@ -497,26 +490,24 @@ async fn link_finding(
     };
 
     let mut tx = state.db.begin().await?;
-    let status: String = sqlx::query_scalar(
-        "SELECT status FROM cases WHERE id = $1 AND team_id = $2 FOR UPDATE",
-    )
-    .bind(case_id)
-    .bind(user.team_id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(ApiError::NotFound)?;
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM cases WHERE id = $1 AND team_id = $2 FOR UPDATE")
+            .bind(case_id)
+            .bind(user.team_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(ApiError::NotFound)?;
 
     if status != "open" {
         return Err(ApiError::Conflict("case_closed"));
     }
 
-    let finding_exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM findings WHERE id = $1 AND team_id = $2)",
-    )
-    .bind(finding_id)
-    .bind(user.team_id)
-    .fetch_one(&mut *tx)
-    .await?;
+    let finding_exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM findings WHERE id = $1 AND team_id = $2)")
+            .bind(finding_id)
+            .bind(user.team_id)
+            .fetch_one(&mut *tx)
+            .await?;
 
     if !finding_exists {
         let promoted = match ch_candidate.as_ref() {
@@ -583,14 +574,13 @@ async fn detach_finding(
     ApiPath((case_id, finding_id)): ApiPath<(Uuid, Uuid)>,
 ) -> Result<StatusCode, ApiError> {
     let mut tx = state.db.begin().await?;
-    let status: String = sqlx::query_scalar(
-        "SELECT status FROM cases WHERE id = $1 AND team_id = $2 FOR UPDATE",
-    )
-    .bind(case_id)
-    .bind(user.team_id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(ApiError::NotFound)?;
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM cases WHERE id = $1 AND team_id = $2 FOR UPDATE")
+            .bind(case_id)
+            .bind(user.team_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(ApiError::NotFound)?;
 
     if status != "open" {
         return Err(ApiError::Conflict("case_closed"));

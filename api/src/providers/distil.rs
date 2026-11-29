@@ -1,6 +1,9 @@
+use crate::error::ParseEnumError;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashSet;
+use std::fmt;
+use std::str::FromStr;
 use std::time::Duration;
 
 pub const PROMPT_VERSION: &str = "nextsocops-slm-v2";
@@ -50,11 +53,102 @@ pub enum Applicability {
 }
 
 impl Applicability {
-    pub fn as_str(&self) -> &'static str {
+    pub const fn as_str(&self) -> &'static str {
         match self {
             Applicability::Affected => "affected",
             Applicability::Unaffected => "unaffected",
             Applicability::Unknown => "unknown",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "affected" => Some(Applicability::Affected),
+            "unaffected" => Some(Applicability::Unaffected),
+            "unknown" => Some(Applicability::Unknown),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for Applicability {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for Applicability {
+    type Err = ParseEnumError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s).ok_or_else(|| ParseEnumError {
+            kind: "applicability",
+            value: s.to_string(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SlmError {
+    #[error("slm_timeout")]
+    Timeout,
+    #[error("slm_connect_error")]
+    ConnectError,
+    #[error("slm_network_error")]
+    NetworkError,
+    #[error("slm_rate_limited")]
+    RateLimited,
+    #[error("slm_http_5xx")]
+    Http5xx,
+    #[error("slm_http_4xx")]
+    Http4xx,
+    #[error("slm_parse_error")]
+    ParseError,
+    #[error("slm_empty_choices")]
+    EmptyChoices,
+    #[error("slm_output_not_raw_json_object")]
+    OutputNotRawJsonObject,
+    #[error("slm_invalid_schema")]
+    InvalidSchema,
+    #[error("slm_too_many_evidence_ids")]
+    TooManyEvidenceIds,
+    #[error("slm_missing_evidence_ids")]
+    MissingEvidenceIds,
+    #[error("slm_invented_evidence_id")]
+    InventedEvidenceId,
+    #[error("slm_invalid_missing")]
+    InvalidMissing,
+    #[error("slm_invalid_unknowns")]
+    InvalidUnknowns,
+    #[error("slm_invalid_verification_actions")]
+    InvalidVerificationActions,
+    #[error("slm_invalid_observation")]
+    InvalidObservation,
+    #[error("slm_invalid_hypothesis")]
+    InvalidHypothesis,
+}
+
+impl SlmError {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Timeout => "slm_timeout",
+            Self::ConnectError => "slm_connect_error",
+            Self::NetworkError => "slm_network_error",
+            Self::RateLimited => "slm_rate_limited",
+            Self::Http5xx => "slm_http_5xx",
+            Self::Http4xx => "slm_http_4xx",
+            Self::ParseError => "slm_parse_error",
+            Self::EmptyChoices => "slm_empty_choices",
+            Self::OutputNotRawJsonObject => "slm_output_not_raw_json_object",
+            Self::InvalidSchema => "slm_invalid_schema",
+            Self::TooManyEvidenceIds => "slm_too_many_evidence_ids",
+            Self::MissingEvidenceIds => "slm_missing_evidence_ids",
+            Self::InventedEvidenceId => "slm_invented_evidence_id",
+            Self::InvalidMissing => "slm_invalid_missing",
+            Self::InvalidUnknowns => "slm_invalid_unknowns",
+            Self::InvalidVerificationActions => "slm_invalid_verification_actions",
+            Self::InvalidObservation => "slm_invalid_observation",
+            Self::InvalidHypothesis => "slm_invalid_hypothesis",
         }
     }
 }
@@ -107,7 +201,7 @@ pub async fn run_slm_draft(
     bundle_text: &str,
     allowed_ids: &HashSet<String>,
     timeout: Duration,
-) -> Result<SlmDraft, &'static str> {
+) -> Result<SlmDraft, SlmError> {
     let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
     let payload = json!({
         "model": model,
@@ -128,31 +222,31 @@ pub async fn run_slm_draft(
     let resp = req.send().await.map_err(|e| {
         let clean = e.without_url();
         if clean.is_timeout() {
-            "slm_timeout"
+            SlmError::Timeout
         } else if clean.is_connect() {
-            "slm_connect_error"
+            SlmError::ConnectError
         } else {
-            "slm_network_error"
+            SlmError::NetworkError
         }
     })?;
 
     let status = resp.status();
     if !status.is_success() {
         return Err(if status.as_u16() == 429 {
-            "slm_rate_limited"
+            SlmError::RateLimited
         } else if status.is_server_error() {
-            "slm_http_5xx"
+            SlmError::Http5xx
         } else {
-            "slm_http_4xx"
+            SlmError::Http4xx
         });
     }
 
-    let body: ChatCompletionResponse = resp.json().await.map_err(|_| "slm_parse_error")?;
+    let body: ChatCompletionResponse = resp.json().await.map_err(|_| SlmError::ParseError)?;
     let raw = body
         .choices
         .first()
         .map(|c| c.message.content.as_str())
-        .ok_or("slm_empty_choices")?;
+        .ok_or(SlmError::EmptyChoices)?;
 
     parse_and_validate_slm_output(raw, allowed_ids)
 }
@@ -162,51 +256,55 @@ pub async fn run_slm_draft(
 pub fn parse_and_validate_slm_output(
     raw: &str,
     allowed_ids: &HashSet<String>,
-) -> Result<SlmDraft, &'static str> {
+) -> Result<SlmDraft, SlmError> {
     let trimmed = raw.trim();
     if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
-        return Err("slm_output_not_raw_json_object");
+        return Err(SlmError::OutputNotRawJsonObject);
     }
 
-    let draft: SlmDraft = serde_json::from_str(trimmed).map_err(|_| "slm_invalid_schema")?;
+    let draft: SlmDraft = serde_json::from_str(trimmed).map_err(|_| SlmError::InvalidSchema)?;
 
     if draft.evidence_ids.len() > MAX_EVIDENCE_IDS {
-        return Err("slm_too_many_evidence_ids");
+        return Err(SlmError::TooManyEvidenceIds);
     }
     if matches!(
         draft.applicability,
         Applicability::Affected | Applicability::Unaffected
     ) && draft.evidence_ids.is_empty()
     {
-        return Err("slm_missing_evidence_ids");
+        return Err(SlmError::MissingEvidenceIds);
     }
     for id in &draft.evidence_ids {
         if id.trim().is_empty() || !allowed_ids.contains(id) {
-            return Err("slm_invented_evidence_id");
+            return Err(SlmError::InventedEvidenceId);
         }
     }
 
-    validate_string_list(&draft.missing, "slm_invalid_missing")?;
-    validate_string_list(&draft.unknowns, "slm_invalid_unknowns")?;
+    validate_string_list(&draft.missing, SlmError::InvalidMissing)?;
+    validate_string_list(&draft.unknowns, SlmError::InvalidUnknowns)?;
     validate_string_list(
         &draft.suggested_verification_actions,
-        "slm_invalid_verification_actions",
+        SlmError::InvalidVerificationActions,
     )?;
 
-    validate_grounded_items(&draft.observations, allowed_ids, "slm_invalid_observation")?;
-    validate_grounded_items(&draft.hypotheses, allowed_ids, "slm_invalid_hypothesis")?;
+    validate_grounded_items(
+        &draft.observations,
+        allowed_ids,
+        SlmError::InvalidObservation,
+    )?;
+    validate_grounded_items(&draft.hypotheses, allowed_ids, SlmError::InvalidHypothesis)?;
 
     Ok(draft)
 }
 
-fn validate_string_list(items: &[String], err_code: &'static str) -> Result<(), &'static str> {
+fn validate_string_list(items: &[String], err: SlmError) -> Result<(), SlmError> {
     if items.len() > MAX_LIST_ITEMS {
-        return Err(err_code);
+        return Err(err);
     }
     for item in items {
         let t = item.trim();
         if t.is_empty() || t.chars().count() > MAX_SHORT_STRING_CHARS {
-            return Err(err_code);
+            return Err(err);
         }
     }
     Ok(())
@@ -215,22 +313,22 @@ fn validate_string_list(items: &[String], err_code: &'static str) -> Result<(), 
 fn validate_grounded_items(
     items: &[GroundedItem],
     allowed_ids: &HashSet<String>,
-    err_code: &'static str,
-) -> Result<(), &'static str> {
+    err: SlmError,
+) -> Result<(), SlmError> {
     if items.len() > MAX_LIST_ITEMS {
-        return Err(err_code);
+        return Err(err);
     }
     for item in items {
         let t = item.text.trim();
         if t.is_empty() || t.chars().count() > MAX_ITEM_TEXT_CHARS {
-            return Err(err_code);
+            return Err(err);
         }
         if item.evidence_ids.is_empty() || item.evidence_ids.len() > MAX_EVIDENCE_IDS {
-            return Err(err_code);
+            return Err(err);
         }
         for id in &item.evidence_ids {
             if id.trim().is_empty() || !allowed_ids.contains(id) {
-                return Err("slm_invented_evidence_id");
+                return Err(SlmError::InventedEvidenceId);
             }
         }
     }
@@ -272,7 +370,7 @@ mod tests {
         let invented = r#"{"applicability":"affected","evidence_ids":["F1","V99"],"missing":[]}"#;
         assert_eq!(
             parse_and_validate_slm_output(invented, &allowed()).unwrap_err(),
-            "slm_invented_evidence_id"
+            SlmError::InventedEvidenceId
         );
 
         let fenced = "```json\n{\"applicability\":\"affected\",\"evidence_ids\":[\"F1\"],\"missing\":[]}\n```";
@@ -282,35 +380,37 @@ mod tests {
         let no_missing = r#"{"applicability":"affected","evidence_ids":["F1","V1"]}"#;
         assert_eq!(
             parse_and_validate_slm_output(no_missing, &allowed()).unwrap_err(),
-            "slm_invalid_schema"
+            SlmError::InvalidSchema
         );
 
         // Unknown field rejected by deny_unknown_fields
-        let extra = r#"{"applicability":"affected","evidence_ids":["F1","V1"],"missing":[],"extra":true}"#;
+        let extra =
+            r#"{"applicability":"affected","evidence_ids":["F1","V1"],"missing":[],"extra":true}"#;
         assert_eq!(
             parse_and_validate_slm_output(extra, &allowed()).unwrap_err(),
-            "slm_invalid_schema"
+            SlmError::InvalidSchema
         );
 
         // Empty evidence_ids on affected rejected
         let empty_ev = r#"{"applicability":"affected","evidence_ids":[],"missing":[]}"#;
         assert_eq!(
             parse_and_validate_slm_output(empty_ev, &allowed()).unwrap_err(),
-            "slm_missing_evidence_ids"
+            SlmError::MissingEvidenceIds
         );
 
         // Uncited observation rejected
         let uncited_obs = r#"{"applicability":"affected","evidence_ids":["F1","V1"],"missing":[],"observations":[{"text":"Unbacked claim","evidence_ids":[]}]}"#;
         assert_eq!(
             parse_and_validate_slm_output(uncited_obs, &allowed()).unwrap_err(),
-            "slm_invalid_observation"
+            SlmError::InvalidObservation
         );
 
         // Blank string in missing rejected
-        let blank_missing = r#"{"applicability":"unknown","evidence_ids":["F1"],"missing":["   "]}"#;
+        let blank_missing =
+            r#"{"applicability":"unknown","evidence_ids":["F1"],"missing":["   "]}"#;
         assert_eq!(
             parse_and_validate_slm_output(blank_missing, &allowed()).unwrap_err(),
-            "slm_invalid_missing"
+            SlmError::InvalidMissing
         );
     }
 }

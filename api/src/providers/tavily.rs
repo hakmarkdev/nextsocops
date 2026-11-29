@@ -37,6 +37,41 @@ impl TavilySearchReport {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum TavilyError {
+    #[error("tavily_timeout")]
+    Timeout,
+    #[error("tavily_connect_error")]
+    ConnectError,
+    #[error("tavily_network_error")]
+    NetworkError,
+    #[error("tavily_rate_limited")]
+    RateLimited,
+    #[error("tavily_http_5xx")]
+    Http5xx,
+    #[error("tavily_http_4xx")]
+    Http4xx,
+    #[error("tavily_parse_error")]
+    ParseError,
+    #[error("all_tavily_requests_failed")]
+    AllRequestsFailed,
+}
+
+impl TavilyError {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Timeout => "tavily_timeout",
+            Self::ConnectError => "tavily_connect_error",
+            Self::NetworkError => "tavily_network_error",
+            Self::RateLimited => "tavily_rate_limited",
+            Self::Http5xx => "tavily_http_5xx",
+            Self::Http4xx => "tavily_http_4xx",
+            Self::ParseError => "tavily_parse_error",
+            Self::AllRequestsFailed => "all_tavily_requests_failed",
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 struct TavilyRequest<'a> {
     api_key: &'a str,
@@ -70,9 +105,16 @@ pub async fn search_advisories(
     primary_query: &str,
     cve_id: Option<&str>,
     timeout: Duration,
-) -> Result<TavilySearchReport, &'static str> {
-    search_advisories_with_url(http, TAVILY_SEARCH_URL, api_key, primary_query, cve_id, timeout)
-        .await
+) -> Result<TavilySearchReport, TavilyError> {
+    search_advisories_with_url(
+        http,
+        TAVILY_SEARCH_URL,
+        api_key,
+        primary_query,
+        cve_id,
+        timeout,
+    )
+    .await
 }
 
 pub async fn search_advisories_with_url(
@@ -82,7 +124,7 @@ pub async fn search_advisories_with_url(
     primary_query: &str,
     cve_id: Option<&str>,
     timeout: Duration,
-) -> Result<TavilySearchReport, &'static str> {
+) -> Result<TavilySearchReport, TavilyError> {
     let mut queries = vec![primary_query.to_string()];
     if let Some(cve) = cve_id.map(str::trim).filter(|s| !s.is_empty()) {
         queries.push(format!("{cve} NVD CISA KEV"));
@@ -145,15 +187,15 @@ pub async fn search_advisories_with_url(
                     });
                 }
             }
-            Err(err_category) => {
+            Err(err) => {
                 failed_requests += 1;
-                tracing::warn!(error_category = err_category, "tavily search call failed");
+                tracing::warn!(error_category = err.code(), "tavily search call failed");
             }
         }
     }
 
     if succeeded_requests == 0 {
-        return Err("all_tavily_requests_failed");
+        return Err(TavilyError::AllRequestsFailed);
     }
     Ok(TavilySearchReport {
         sources,
@@ -169,7 +211,7 @@ async fn run_single_search(
     api_key: &str,
     query: &str,
     timeout: Duration,
-) -> Result<Vec<TavilyResultItem>, &'static str> {
+) -> Result<Vec<TavilyResultItem>, TavilyError> {
     let payload = TavilyRequest {
         api_key,
         query,
@@ -188,26 +230,26 @@ async fn run_single_search(
         .map_err(|e| {
             let clean = e.without_url();
             if clean.is_timeout() {
-                "tavily_timeout"
+                TavilyError::Timeout
             } else if clean.is_connect() {
-                "tavily_connect_error"
+                TavilyError::ConnectError
             } else {
-                "tavily_network_error"
+                TavilyError::NetworkError
             }
         })?;
 
     let status = resp.status();
     if !status.is_success() {
         return Err(if status.as_u16() == 429 {
-            "tavily_rate_limited"
+            TavilyError::RateLimited
         } else if status.is_server_error() {
-            "tavily_http_5xx"
+            TavilyError::Http5xx
         } else {
-            "tavily_http_4xx"
+            TavilyError::Http4xx
         });
     }
 
-    let body: TavilyResponse = resp.json().await.map_err(|_| "tavily_parse_error")?;
+    let body: TavilyResponse = resp.json().await.map_err(|_| TavilyError::ParseError)?;
     Ok(body.results)
 }
 

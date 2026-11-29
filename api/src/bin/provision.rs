@@ -75,10 +75,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ch_settings.password,
         )?;
         ch.ensure_schema().await?;
-        println!(
-            "ensured clickhouse schema in database '{}'",
-            ch.database()
-        );
+        println!("ensured clickhouse schema in database '{}'", ch.database());
     }
 
     match cli.command {

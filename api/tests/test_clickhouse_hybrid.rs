@@ -9,9 +9,7 @@ use common::{
     create_member_in_team, create_team_and_member, maybe_test_pool, send_json, send_request_raw,
     test_config, TEST_ORIGIN,
 };
-use nextsocops_api::domain::{
-    BulkIngestFindingsRequest, FindingView, MAX_BULK_INGEST_ITEMS,
-};
+use nextsocops_api::domain::{BulkIngestFindingsRequest, FindingView, MAX_BULK_INGEST_ITEMS};
 use nextsocops_api::routes::analytics::AnalyticsSummaryResponse;
 use nextsocops_api::routes::findings::{
     ch_finding_to_view, escape_like_pattern, BulkIngestFindingsResponse,
@@ -26,11 +24,14 @@ use std::sync::{Arc, Mutex};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
+type RecordedBatch = (String, Vec<ChFindingRow>);
+type RecordedQuery = (HashMap<String, String>, String);
+
 #[derive(Clone, Default)]
 struct MockChState {
     fail_queries: Arc<AtomicBool>,
-    inserted_batches: Arc<Mutex<Vec<(String, Vec<ChFindingRow>)>>>,
-    query_calls: Arc<Mutex<Vec<(HashMap<String, String>, String)>>>,
+    inserted_batches: Arc<Mutex<Vec<RecordedBatch>>>,
+    query_calls: Arc<Mutex<Vec<RecordedQuery>>>,
     stored_findings: Arc<Mutex<Vec<ChFindingRow>>>,
 }
 
@@ -114,22 +115,22 @@ async fn spawn_mock_clickhouse(state: MockChState) -> String {
                     let rows = state.stored_findings.lock().unwrap().clone();
                     let mut filtered: Vec<ChFindingRow> = rows
                         .into_iter()
-                        .filter(|r| team_filter.map_or(true, |t| r.team_id == t))
-                        .filter(|r| id_filter.map_or(true, |id| r.id == id))
+                        .filter(|r| team_filter.is_none_or(|t| r.team_id == t))
+                        .filter(|r| id_filter.is_none_or(|id| r.id == id))
                         .filter(|r| {
                             q_filter
                                 .as_ref()
-                                .map_or(true, |needle| r.summary.to_ascii_lowercase().contains(needle))
+                                .is_none_or(|needle| r.summary.to_ascii_lowercase().contains(needle))
                         })
                         .filter(|r| {
                             cve_filter
                                 .as_ref()
-                                .map_or(true, |cve| r.cve_id.as_deref() == Some(cve.as_str()))
+                                .is_none_or(|cve| r.cve_id.as_deref() == Some(cve.as_str()))
                         })
                         .filter(|r| {
                             label_filter
                                 .as_ref()
-                                .map_or(true, |lbl| r.source_label == *lbl)
+                                .is_none_or(|lbl| r.source_label == *lbl)
                         })
                         .collect();
                     filtered.sort_by(|a, b| {
@@ -200,8 +201,7 @@ fn bulk_ingest_schema_validates_bounds_and_like_escape() {
 async fn findings_ingest_enforces_auth_before_json_and_roundtrips_mock_ch() {
     let ch_state = MockChState::default();
     let ch_url = spawn_mock_clickhouse(ch_state.clone()).await;
-    let ch_client =
-        ClickHouseClient::new(&ch_url, "nextsocops", "nextsocops", None).unwrap();
+    let ch_client = ClickHouseClient::new(&ch_url, "nextsocops", "nextsocops", None).unwrap();
 
     let lazy_pool = PgPoolOptions::new()
         .connect_lazy("postgres://nextsocops:nextsocops@127.0.0.1:5432/nextsocops")
@@ -210,7 +210,11 @@ async fn findings_ingest_enforces_auth_before_json_and_roundtrips_mock_ch() {
     cfg.enable_clickhouse = true;
     cfg.clickhouse_url = ch_url.clone();
 
-    let app = build_router(AppState::with_clickhouse(cfg, lazy_pool, Some(ch_client.clone())));
+    let app = build_router(AppState::with_clickhouse(
+        cfg,
+        lazy_pool,
+        Some(ch_client.clone()),
+    ));
 
     // Unauthenticated request with invalid JSON gets 401 (auth extractor runs before ApiJson)
     let (st, _, _) = send_request_raw(
@@ -330,7 +334,15 @@ async fn findings_ingest_enforces_auth_before_json_and_roundtrips_mock_ch() {
     assert_eq!(err, ClickHouseError::HttpStatus(500));
 
     // Unauthenticated GET /api/analytics/summary -> 401
-    let (st, _) = send_json(&app, Method::GET, "/api/analytics/summary", None, false, None).await;
+    let (st, _) = send_json(
+        &app,
+        Method::GET,
+        "/api/analytics/summary",
+        None,
+        false,
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
 }
 
@@ -342,8 +354,7 @@ async fn analytics_summary_supports_hybrid_postgres_only_and_fallback() {
 
     let ch_state = MockChState::default();
     let ch_url = spawn_mock_clickhouse(ch_state.clone()).await;
-    let ch_client =
-        ClickHouseClient::new(&ch_url, "nextsocops", "nextsocops", None).unwrap();
+    let ch_client = ClickHouseClient::new(&ch_url, "nextsocops", "nextsocops", None).unwrap();
 
     let analyst = create_team_and_member(&pool, "Analytics Team", "Alice", "analyst", true).await;
     let reader = create_member_in_team(&pool, analyst.team_id, "Carol", "reader", true).await;
@@ -387,7 +398,11 @@ async fn analytics_summary_supports_hybrid_postgres_only_and_fallback() {
     let mut cfg = test_config(db_url);
     cfg.enable_clickhouse = true;
     cfg.clickhouse_url = ch_url;
-    let hybrid_app = build_router(AppState::with_clickhouse(cfg, pool.clone(), Some(ch_client)));
+    let hybrid_app = build_router(AppState::with_clickhouse(
+        cfg,
+        pool.clone(),
+        Some(ch_client),
+    ));
 
     let (st, ch_body) = send_json(
         &hybrid_app,
@@ -430,13 +445,16 @@ async fn hybrid_findings_ingest_search_fallback_and_case_promotion_e2e() {
 
     let ch_state = MockChState::default();
     let ch_url = spawn_mock_clickhouse(ch_state.clone()).await;
-    let ch_client =
-        ClickHouseClient::new(&ch_url, "nextsocops", "nextsocops", None).unwrap();
+    let ch_client = ClickHouseClient::new(&ch_url, "nextsocops", "nextsocops", None).unwrap();
 
     let mut cfg = test_config(db_url);
     cfg.enable_clickhouse = true;
     cfg.clickhouse_url = ch_url;
-    let app = build_router(AppState::with_clickhouse(cfg, pool.clone(), Some(ch_client)));
+    let app = build_router(AppState::with_clickhouse(
+        cfg,
+        pool.clone(),
+        Some(ch_client),
+    ));
 
     let analyst = create_team_and_member(&pool, "CH Hybrid Team", "Alice", "analyst", true).await;
     let reader = create_member_in_team(&pool, analyst.team_id, "Carol", "reader", true).await;

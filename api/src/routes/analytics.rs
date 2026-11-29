@@ -361,13 +361,8 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
 
-        let ch = ClickHouseClient::new(
-            &format!("http://{addr}"),
-            "nextsocops",
-            "nextsocops",
-            None,
-        )
-        .unwrap();
+        let ch = ClickHouseClient::new(&format!("http://{addr}"), "nextsocops", "nextsocops", None)
+            .unwrap();
 
         let team_id = Uuid::new_v4();
         let summary = query_clickhouse_summary(&ch, team_id).await.unwrap();

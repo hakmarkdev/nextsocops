@@ -252,28 +252,30 @@ async fn gemini_uses_header_skips_thought_parts_and_never_leaks_api_key() {
     let app = Router::new()
         .route(
             "/models/test-decision:generateContent",
-            post(move |headers: HeaderMap, uri: Uri, Json(body): Json<Value>| {
-                let k = expected_key.clone();
-                async move {
-                    // API key MUST be in header and MUST NOT appear in query string
-                    assert_eq!(
-                        headers.get("x-goog-api-key").and_then(|v| v.to_str().ok()),
-                        Some(k.as_str())
-                    );
-                    assert!(uri.query().is_none(), "API key must not be in URL query");
-                    assert!(body.get("systemInstruction").is_some());
-                    Json(json!({
-                        "candidates": [{
-                            "content": {
-                                "parts": [
-                                    {"thought": true, "text": "thinking..."},
-                                    {"text": "{\"recommendation\":\"show_draft\"}"}
-                                ]
-                            }
-                        }]
-                    }))
-                }
-            }),
+            post(
+                move |headers: HeaderMap, uri: Uri, Json(body): Json<Value>| {
+                    let k = expected_key.clone();
+                    async move {
+                        // API key MUST be in header and MUST NOT appear in query string
+                        assert_eq!(
+                            headers.get("x-goog-api-key").and_then(|v| v.to_str().ok()),
+                            Some(k.as_str())
+                        );
+                        assert!(uri.query().is_none(), "API key must not be in URL query");
+                        assert!(body.get("systemInstruction").is_some());
+                        Json(json!({
+                            "candidates": [{
+                                "content": {
+                                    "parts": [
+                                        {"thought": true, "text": "thinking..."},
+                                        {"text": "{\"recommendation\":\"show_draft\"}"}
+                                    ]
+                                }
+                            }]
+                        }))
+                    }
+                },
+            ),
         )
         .route(
             "/models/test-neon-fail:generateContent",
@@ -317,8 +319,8 @@ async fn gemini_uses_header_skips_thought_parts_and_never_leaks_api_key() {
     )
     .await
     .unwrap_err();
-    assert_eq!(err, "gemini_http_5xx");
-    assert!(!err.contains(secret_key));
+    assert_eq!(err.code(), "gemini_http_5xx");
+    assert!(!err.code().contains(secret_key));
 }
 
 #[tokio::test]
@@ -333,7 +335,10 @@ async fn tavily_reports_partial_failure_and_filters_disallowed_urls() {
                 async move {
                     let n = c.fetch_add(1, Ordering::SeqCst);
                     if n == 1 {
-                        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "boom" })));
+                        return (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({ "error": "boom" })),
+                        );
                     }
                     (
                         StatusCode::OK,
@@ -406,7 +411,7 @@ async fn neon_unavailable_degrades_gracefully_without_panicking() {
     )
     .await
     .unwrap_err();
-    assert_eq!(err, "neon_missing_api_key");
+    assert_eq!(err.code(), "neon_missing_api_key");
 }
 
 #[test]
@@ -417,7 +422,8 @@ fn structured_enrichment_populates_versions_mitigation_and_conflicts() {
             source_id: "V1".into(),
             url: "https://nvd.nist.gov/vuln/detail/CVE-2024-11111".into(),
             title: "NVD CVE-2024-11111".into(),
-            excerpt: "AcmeProxy 4.2.1 is affected; fixed in 4.2.2. Mitigation: disable proxy.".into(),
+            excerpt: "AcmeProxy 4.2.1 is affected; fixed in 4.2.2. Mitigation: disable proxy."
+                .into(),
             retrieved_at: now,
             advisory_class: "nvd_cve".into(),
         },
@@ -467,7 +473,11 @@ async fn send_raw(
         }
         None => Body::empty(),
     };
-    let resp = app.clone().oneshot(builder.body(body).unwrap()).await.unwrap();
+    let resp = app
+        .clone()
+        .oneshot(builder.body(body).unwrap())
+        .await
+        .unwrap();
     let status = resp.status();
     let bytes = resp.into_body().collect().await.unwrap().to_bytes();
     let json_val = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
@@ -995,7 +1005,9 @@ async fn worker_multi_team_fairness_lease_reconciliation_and_fencing() {
         .unwrap();
     assert_eq!(row.try_get::<String, _>("status").unwrap(), "failed");
     assert_eq!(
-        row.try_get::<Option<String>, _>("failure_reason").unwrap().as_deref(),
+        row.try_get::<Option<String>, _>("failure_reason")
+            .unwrap()
+            .as_deref(),
         Some("lease_expired")
     );
 }
@@ -1273,9 +1285,18 @@ async fn worker_end_to_end_mock_providers_happy_failure_conflict_and_no_secret_l
     let happy = run_scenario("happy_neon", true).await;
     assert_eq!(happy["status"], "complete");
     assert_eq!(happy["enrichment"]["kev_status"], "listed");
-    assert!(happy["enrichment"]["affected_versions"].as_array().unwrap().len() >= 1);
-    assert!(happy["enrichment"]["fixed_versions"].as_array().unwrap().len() >= 1);
-    assert!(happy["enrichment"]["vendor_mitigation"].as_array().unwrap().len() >= 1);
+    assert!(!happy["enrichment"]["affected_versions"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(!happy["enrichment"]["fixed_versions"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(!happy["enrichment"]["vendor_mitigation"]
+        .as_array()
+        .unwrap()
+        .is_empty());
     assert_eq!(happy["enrichment"]["finding_map"]["F1"], finding_id);
     assert_eq!(happy["draft"]["applicability"], "affected");
     assert_eq!(happy["critique"]["claims"][0]["status"], "supported");
@@ -1297,7 +1318,13 @@ async fn worker_end_to_end_mock_providers_happy_failure_conflict_and_no_secret_l
     let conflict = run_scenario("conflict_neon_down", true).await;
     assert_eq!(conflict["status"], "needs_review");
     assert_eq!(conflict["review_recommendation"], "request_deeper_review");
-    assert_eq!(conflict["enrichment"]["disagreements"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        conflict["enrichment"]["disagreements"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     assert_eq!(conflict["stage_outcomes"]["neon"], "gemini_http_5xx");
     let serialized = conflict.to_string();
     assert!(
@@ -1318,5 +1345,7 @@ async fn worker_end_to_end_mock_providers_happy_failure_conflict_and_no_secret_l
     assert_eq!(st_list, StatusCode::OK);
     let runs = list_val.as_array().unwrap();
     assert!(runs.len() >= 4);
-    assert!(runs.iter().any(|r| !r["sources"].as_array().unwrap().is_empty()));
+    assert!(runs
+        .iter()
+        .any(|r| !r["sources"].as_array().unwrap().is_empty()));
 }

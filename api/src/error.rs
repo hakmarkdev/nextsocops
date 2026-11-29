@@ -1,16 +1,39 @@
+use crate::storage::clickhouse::ClickHouseError;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::json;
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("invalid {kind} value '{value}'")]
+pub struct ParseEnumError {
+    pub kind: &'static str,
+    pub value: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AppStateError {
+    #[error(transparent)]
+    ClickHouse(#[from] ClickHouseError),
+    #[error("failed to build shared HTTP client")]
+    HttpClient(#[from] reqwest::Error),
+}
+
+#[derive(Debug, thiserror::Error)]
 pub enum ApiError {
+    #[error("unauthorized")]
     Unauthorized,
+    #[error("forbidden: {0}")]
     Forbidden(&'static str),
+    #[error("not found")]
     NotFound,
+    #[error("conflict: {0}")]
     Conflict(&'static str),
+    #[error("validation error: {0}")]
     Unprocessable(String),
+    #[error("rate limited: {0}")]
     TooManyRequests(&'static str),
+    #[error("internal error")]
     Internal,
 }
 
@@ -56,9 +79,11 @@ impl IntoResponse for ApiError {
             ApiError::Forbidden(msg) => (StatusCode::FORBIDDEN, msg, None),
             ApiError::NotFound => (StatusCode::NOT_FOUND, "not_found", None),
             ApiError::Conflict(msg) => (StatusCode::CONFLICT, msg, None),
-            ApiError::Unprocessable(msg) => {
-                (StatusCode::UNPROCESSABLE_ENTITY, "validation_error", Some(msg))
-            }
+            ApiError::Unprocessable(msg) => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "validation_error",
+                Some(msg),
+            ),
             ApiError::TooManyRequests(msg) => (StatusCode::TOO_MANY_REQUESTS, msg, None),
             ApiError::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "internal_error", None),
         };
@@ -71,7 +96,8 @@ impl IntoResponse for ApiError {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error("{message} ({status})")]
 pub struct AuthError {
     pub status: StatusCode,
     pub message: &'static str,

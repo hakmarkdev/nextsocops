@@ -186,11 +186,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
 
         if inserted.rows_affected() == 0 {
-            let owner_team: Uuid =
-                sqlx::query_scalar("SELECT team_id FROM findings WHERE id = $1")
-                    .bind(fid)
-                    .fetch_one(&mut *tx)
-                    .await?;
+            let owner_team: Uuid = sqlx::query_scalar("SELECT team_id FROM findings WHERE id = $1")
+                .bind(fid)
+                .fetch_one(&mut *tx)
+                .await?;
             if owner_team != team_id {
                 return Err(format!(
                     "seed finding {fid} already belongs to team {owner_team}, cannot seed into team {team_id}"

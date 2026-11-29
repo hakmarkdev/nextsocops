@@ -262,6 +262,7 @@ fn validate_bounded_text(field: &str, raw: &str) -> Result<String, ApiError> {
 
 /// Computes a deterministic canonical JSON SHA-256 digest (sorted object keys, preserved array order)
 /// for idempotent handoff retry detection.
+#[must_use]
 pub fn canonical_handoff_digest(
     expected_revision: i32,
     recipient_id: Uuid,
@@ -327,8 +328,7 @@ mod tests {
         );
 
         let both_null: UpdateAssigneeRequest =
-            serde_json::from_str(r#"{"assignee_id": null, "expected_assignee_id": null}"#)
-                .unwrap();
+            serde_json::from_str(r#"{"assignee_id": null, "expected_assignee_id": null}"#).unwrap();
         assert_eq!(both_null.assignee_id, None);
         assert_eq!(both_null.expected_assignee_id, None);
 

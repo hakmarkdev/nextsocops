@@ -1,6 +1,4 @@
-use crate::providers::advisories::{
-    is_confirming_cisa_kev_source, KevLookupResult, KevStatus,
-};
+use crate::providers::advisories::{is_confirming_cisa_kev_source, KevLookupResult, KevStatus};
 use crate::providers::sanitize_finding_summary;
 use crate::providers::tavily::RetrievedSource;
 use chrono::{DateTime, Utc};
@@ -112,7 +110,8 @@ pub fn build_structured_enrichment(
 
     for s in sources {
         let combined = format!("{}. {}", s.title, s.excerpt);
-        let is_distro = s.advisory_class == "distro_advisory" || re_distro_backport.is_match(&combined);
+        let is_distro =
+            s.advisory_class == "distro_advisory" || re_distro_backport.is_match(&combined);
 
         let mut source_claims_affected = false;
         let mut source_claims_unaffected = false;
@@ -239,8 +238,8 @@ pub(crate) async fn load_selected_findings(
 /// inside untrusted text so external advisory excerpts cannot spoof local findings or break boundaries.
 pub fn neutralize_untrusted_text(raw: &str) -> String {
     static RE_FAKE_TAG: OnceLock<Regex> = OnceLock::new();
-    let re_fake_tag = RE_FAKE_TAG
-        .get_or_init(|| Regex::new(r"(?i)\[([FV]\d+)\]").expect("valid fake tag regex"));
+    let re_fake_tag =
+        RE_FAKE_TAG.get_or_init(|| Regex::new(r"(?i)\[([FV]\d+)\]").expect("valid fake tag regex"));
 
     let single_line: String = raw
         .split_whitespace()
@@ -340,8 +339,9 @@ mod tests {
                 source_id: "V2".into(),
                 url: "https://www.openssh.com/txt/release".into(),
                 title: "Vendor bulletin".into(),
-                excerpt: "AcmeProxy 4.2.1 is unaffected; fixed in 4.2.0. Workaround: disable proxy."
-                    .into(),
+                excerpt:
+                    "AcmeProxy 4.2.1 is unaffected; fixed in 4.2.0. Workaround: disable proxy."
+                        .into(),
                 retrieved_at: now,
                 advisory_class: "vendor_advisory".into(),
             },
@@ -367,12 +367,8 @@ mod tests {
             retrieved_at: now,
             advisory_class: "nvd_cve".into(),
         }];
-        let enr2 = build_structured_enrichment(
-            Some("CVE-2024-44444"),
-            None,
-            &single,
-            BTreeMap::new(),
-        );
+        let enr2 =
+            build_structured_enrichment(Some("CVE-2024-44444"), None, &single, BTreeMap::new());
         assert!(enr2.disagreements.is_empty());
 
         // Distro backport superseding upstream must NOT trigger conflict
@@ -389,17 +385,15 @@ mod tests {
                 source_id: "V2".into(),
                 url: "https://ubuntu.com/security/notices/USN-6859-1".into(),
                 title: "Ubuntu USN-6859-1".into(),
-                excerpt: "CVE-2024-6387 fixed on Ubuntu 22.04 LTS; unaffected after 1:8.9p1-3ubuntu0.10.".into(),
+                excerpt:
+                    "CVE-2024-6387 fixed on Ubuntu 22.04 LTS; unaffected after 1:8.9p1-3ubuntu0.10."
+                        .into(),
                 retrieved_at: now,
                 advisory_class: "distro_advisory".into(),
             },
         ];
-        let enr3 = build_structured_enrichment(
-            Some("CVE-2024-6387"),
-            None,
-            &backport,
-            BTreeMap::new(),
-        );
+        let enr3 =
+            build_structured_enrichment(Some("CVE-2024-6387"), None, &backport, BTreeMap::new());
         assert!(enr3.disagreements.is_empty());
     }
 }

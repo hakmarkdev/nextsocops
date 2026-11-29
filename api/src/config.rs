@@ -57,7 +57,10 @@ impl fmt::Debug for Config {
             .field("clickhouse_url", &self.clickhouse_url)
             .field("clickhouse_database", &self.clickhouse_database)
             .field("clickhouse_user", &self.clickhouse_user)
-            .field("clickhouse_password_set", &self.clickhouse_password.is_some())
+            .field(
+                "clickhouse_password_set",
+                &self.clickhouse_password.is_some(),
+            )
             .field("web_build_dir", &self.web_build_dir)
             .finish()
     }
@@ -207,6 +210,7 @@ impl Config {
 
     /// Derives a dedicated domain-separated HMAC-SHA256 key for signing `nextsocops_oidc_flow`
     /// cookies so the raw OIDC client secret is never reused directly as a cookie signing key.
+    #[must_use]
     pub fn oidc_flow_hmac_key(&self) -> [u8; 32] {
         derive_oidc_flow_hmac_key(&self.oidc_client_secret)
     }
@@ -421,16 +425,21 @@ mod tests {
 
     #[test]
     fn internal_discovery_preserves_public_issuer_and_tls() {
-        let configure = |issuer: &str| Config::from_lookup(|key| match key {
-            "DATABASE_URL" => Some("postgres://postgres/test".into()),
-            "OIDC_ISSUER_URL" => Some(issuer.into()),
-            "OIDC_DISCOVERY_URL" => Some("http://keycloak:8080/discovery".into()),
-            _ => None,
-        });
+        let configure = |issuer: &str| {
+            Config::from_lookup(|key| match key {
+                "DATABASE_URL" => Some("postgres://postgres/test".into()),
+                "OIDC_ISSUER_URL" => Some(issuer.into()),
+                "OIDC_DISCOVERY_URL" => Some("http://keycloak:8080/discovery".into()),
+                _ => None,
+            })
+        };
         let issuer = "http://localhost:8081/realms/nextsocops";
         let config = configure(issuer).unwrap();
         assert_eq!(config.oidc_issuer_url, issuer);
-        assert_eq!(config.oidc_discovery_url.as_deref(), Some("http://keycloak:8080/discovery"));
+        assert_eq!(
+            config.oidc_discovery_url.as_deref(),
+            Some("http://keycloak:8080/discovery")
+        );
         assert!(matches!(
             configure("https://id.example.com"),
             Err(ConfigError::Invalid("OIDC_DISCOVERY_URL", _))
@@ -455,12 +464,12 @@ mod tests {
 
     #[test]
     fn parse_bool_variants() {
-        assert_eq!(parse_bool_str("TEST_FLAG", "true").unwrap(), true);
-        assert_eq!(parse_bool_str("TEST_FLAG", "YES").unwrap(), true);
-        assert_eq!(parse_bool_str("TEST_FLAG", "1").unwrap(), true);
-        assert_eq!(parse_bool_str("TEST_FLAG", "false").unwrap(), false);
-        assert_eq!(parse_bool_str("TEST_FLAG", "0").unwrap(), false);
-        assert_eq!(parse_bool_str("TEST_FLAG", "no").unwrap(), false);
+        assert!(parse_bool_str("TEST_FLAG", "true").unwrap());
+        assert!(parse_bool_str("TEST_FLAG", "YES").unwrap());
+        assert!(parse_bool_str("TEST_FLAG", "1").unwrap());
+        assert!(!parse_bool_str("TEST_FLAG", "false").unwrap());
+        assert!(!parse_bool_str("TEST_FLAG", "0").unwrap());
+        assert!(!parse_bool_str("TEST_FLAG", "no").unwrap());
         assert!(parse_bool_str("TEST_FLAG", "maybe").is_err());
     }
 

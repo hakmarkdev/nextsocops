@@ -151,11 +151,11 @@ async fn list_cases(
         let current_assignee_id: Option<Uuid> = row.try_get("current_assignee_id")?;
         let latest_revision: Option<i32> = row.try_get("latest_revision")?;
         let latest_recipient_id: Option<Uuid> = row.try_get("latest_recipient_id")?;
-        let latest_acknowledged_at: Option<DateTime<Utc>> = row.try_get("latest_acknowledged_at")?;
+        let latest_acknowledged_at: Option<DateTime<Utc>> =
+            row.try_get("latest_acknowledged_at")?;
 
-        let handoff_state = latest_recipient_id.map(|recip| {
-            compute_handoff_state(recip, current_assignee_id, latest_acknowledged_at)
-        });
+        let handoff_state = latest_recipient_id
+            .map(|recip| compute_handoff_state(recip, current_assignee_id, latest_acknowledged_at));
 
         items.push(CaseListItem {
             id: row.try_get("id")?,
@@ -564,7 +564,10 @@ mod tests {
         let me = Uuid::new_v4();
         let other = Uuid::new_v4();
 
-        assert_eq!(AssigneeFilter::parse(None, me).unwrap(), AssigneeFilter::All);
+        assert_eq!(
+            AssigneeFilter::parse(None, me).unwrap(),
+            AssigneeFilter::All
+        );
         assert_eq!(
             AssigneeFilter::parse(Some("all"), me).unwrap(),
             AssigneeFilter::All

@@ -16,8 +16,7 @@ async fn handoff_concurrency_idempotency_receipts_and_detached_masking() {
     let app = build_test_app(pool.clone(), url);
 
     let analyst_a = create_team_and_member(&pool, "SOC-Handoff", "Alice", "analyst", true).await;
-    let analyst_b =
-        create_member_in_team(&pool, analyst_a.team_id, "Bob", "analyst", true).await;
+    let analyst_b = create_member_in_team(&pool, analyst_a.team_id, "Bob", "analyst", true).await;
     let other_team = create_team_and_member(&pool, "SOC-Other", "Eve", "analyst", true).await;
 
     // Create case, assign to Bob, create & link finding
@@ -236,7 +235,10 @@ async fn handoff_concurrency_idempotency_receipts_and_detached_masking() {
     .bind(case_uuid)
     .execute(&pool)
     .await;
-    assert!(tamper_res.is_err(), "DB trigger must reject publication column mutation");
+    assert!(
+        tamper_res.is_err(),
+        "DB trigger must reject publication column mutation"
+    );
 
     // Detaching finding masks metadata while preserving author's observation
     let (st_del, _) = send_json(
@@ -262,20 +264,24 @@ async fn handoff_concurrency_idempotency_receipts_and_detached_masking() {
     assert_eq!(st_cur, StatusCode::OK);
     assert_eq!(cur["citations"][0]["available"], json!(false));
     assert!(cur["citations"][0]["summary"].is_null());
-    assert!(!cur["citations"][0]["observation"].as_str().unwrap().is_empty());
+    assert!(!cur["citations"][0]["observation"]
+        .as_str()
+        .unwrap()
+        .is_empty());
 }
 
 #[tokio::test]
 async fn handoff_history_pagination_reader_ack_and_state_precedence() {
     let Some((pool, url)) = maybe_test_pool().await else {
-        eprintln!("skipping DB-backed handoff history test (set TEST_DATABASE_URL or DATABASE_URL)");
+        eprintln!(
+            "skipping DB-backed handoff history test (set TEST_DATABASE_URL or DATABASE_URL)"
+        );
         return;
     };
     let app = build_test_app(pool.clone(), url);
 
     let analyst_a = create_team_and_member(&pool, "SOC-Hist", "Alice", "analyst", true).await;
-    let analyst_b =
-        create_member_in_team(&pool, analyst_a.team_id, "Bob", "analyst", true).await;
+    let analyst_b = create_member_in_team(&pool, analyst_a.team_id, "Bob", "analyst", true).await;
     let reader = create_member_in_team(&pool, analyst_a.team_id, "Carol", "reader", true).await;
 
     let (_, case_obj) = send_json(
@@ -380,7 +386,9 @@ async fn handoff_history_pagination_reader_ack_and_state_precedence() {
         &format!("/api/cases/{case_id}/assignee"),
         Some(&analyst_a),
         true,
-        Some(json!({ "assignee_id": analyst_b.member_id, "expected_assignee_id": reader.member_id })),
+        Some(
+            json!({ "assignee_id": analyst_b.member_id, "expected_assignee_id": reader.member_id }),
+        ),
     )
     .await;
     assert_eq!(st, StatusCode::OK);

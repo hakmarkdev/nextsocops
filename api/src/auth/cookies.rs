@@ -53,10 +53,7 @@ pub(crate) fn sign_flow_cookie(
     Ok(format!("{payload_b64}.{sig_b64}"))
 }
 
-pub(crate) fn verify_flow_cookie(
-    raw: &str,
-    hmac_key: &[u8],
-) -> Result<OidcFlowCookie, AuthError> {
+pub(crate) fn verify_flow_cookie(raw: &str, hmac_key: &[u8]) -> Result<OidcFlowCookie, AuthError> {
     let (payload_b64, sig_b64) = raw
         .split_once('.')
         .ok_or_else(|| AuthError::bad_request("invalid_oidc_flow"))?;

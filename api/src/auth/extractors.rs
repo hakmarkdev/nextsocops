@@ -80,16 +80,16 @@ impl FromRequestParts<AppState> for AuthUser {
         })?
         .ok_or_else(AuthError::unauthorized)?;
 
-        let expires_at: DateTime<Utc> =
-            row.try_get("expires_at").map_err(|_| AuthError::internal())?;
+        let expires_at: DateTime<Utc> = row
+            .try_get("expires_at")
+            .map_err(|_| AuthError::internal())?;
         let active: bool = row.try_get("active").map_err(|_| AuthError::internal())?;
         if expires_at <= Utc::now() {
-            let _ = sqlx::query(
-                "DELETE FROM sessions WHERE token_hash = $1 AND expires_at <= NOW()",
-            )
-            .bind(&token_hash)
-            .execute(&state.db)
-            .await;
+            let _ =
+                sqlx::query("DELETE FROM sessions WHERE token_hash = $1 AND expires_at <= NOW()")
+                    .bind(&token_hash)
+                    .execute(&state.db)
+                    .await;
             return Err(AuthError::unauthorized());
         }
         if !active {
@@ -100,7 +100,9 @@ impl FromRequestParts<AppState> for AuthUser {
         let role = MemberRole::parse(&role_str).ok_or_else(AuthError::unauthorized)?;
 
         Ok(AuthUser {
-            member_id: row.try_get("member_id").map_err(|_| AuthError::internal())?,
+            member_id: row
+                .try_get("member_id")
+                .map_err(|_| AuthError::internal())?,
             team_id: row.try_get("team_id").map_err(|_| AuthError::internal())?,
             display_name: row
                 .try_get("display_name")

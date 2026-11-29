@@ -2,8 +2,8 @@ use crate::error::ApiError;
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{FromRequest, FromRequestParts, Path, Query, Request};
 use axum::http::request::Parts;
-use serde::de::DeserializeOwned;
 use axum::Json;
+use serde::de::DeserializeOwned;
 
 /// JSON body extractor that formats parse/schema rejections as JSON 422 Unprocessable Entity.
 pub struct ApiJson<T>(pub T);
@@ -85,5 +85,94 @@ fn map_path_rejection(rejection: PathRejection) -> ApiError {
             ApiError::Unprocessable(err.body_text())
         }
         _ => ApiError::Unprocessable("invalid path parameter".to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Method, Request, StatusCode};
+    use axum::routing::{get, post};
+    use axum::Router;
+    use http_body_util::BodyExt;
+    use serde::Deserialize;
+    use serde_json::{json, Value};
+    use tower::ServiceExt;
+    use uuid::Uuid;
+
+    #[derive(Deserialize)]
+    struct BodyPayload {
+        _name: String,
+    }
+
+    #[derive(Deserialize)]
+    struct QueryPayload {
+        _limit: i64,
+    }
+
+    async fn json_handler(ApiJson(_b): ApiJson<BodyPayload>) -> StatusCode {
+        StatusCode::OK
+    }
+
+    async fn query_handler(ApiQuery(_q): ApiQuery<QueryPayload>) -> StatusCode {
+        StatusCode::OK
+    }
+
+    async fn path_handler(ApiPath(_id): ApiPath<Uuid>) -> StatusCode {
+        StatusCode::OK
+    }
+
+    #[tokio::test]
+    async fn api_extractors_return_422_json_on_invalid_inputs() {
+        let app = Router::new()
+            .route("/json", post(json_handler))
+            .route("/query", get(query_handler))
+            .route("/items/{id}", get(path_handler));
+
+        // Invalid JSON syntax -> 422 JSON
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/json")
+                    .header("content-type", "application/json")
+                    .body(Body::from("{broken"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let v: Value =
+            serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(v["error"], json!("validation_error"));
+
+        // Invalid query integer -> 422 JSON
+        let q_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/query?_limit=notanumber")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(q_resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        // Invalid path UUID -> 422 JSON
+        let p_resp = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/items/not-a-uuid")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(p_resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
 }

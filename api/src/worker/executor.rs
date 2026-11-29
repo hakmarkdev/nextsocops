@@ -35,15 +35,14 @@ pub async fn execute_job_with_endpoints(
     let mut stage_outcomes = Map::new();
 
     // 1. Recheck requester active status before any provider call
-    let requester_active: Option<bool> = sqlx::query_scalar(
-        "SELECT active FROM members WHERE id = $1 AND team_id = $2",
-    )
-    .bind(job.requester_id)
-    .bind(job.team_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
+    let requester_active: Option<bool> =
+        sqlx::query_scalar("SELECT active FROM members WHERE id = $1 AND team_id = $2")
+            .bind(job.requester_id)
+            .bind(job.team_id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
 
     if requester_active != Some(true) {
         stage_outcomes.insert("auth_recheck".into(), json!("requester_inactive"));
@@ -70,31 +69,27 @@ pub async fn execute_job_with_endpoints(
     }
 
     // 2. Load and sanitize selected findings (verifying case_findings linkage)
-    let findings = match load_selected_findings(
-        pool,
-        job.team_id,
-        job.case_id,
-        &job.selected_finding_ids,
-    )
-    .await
-    {
-        Ok(f) => f,
-        Err(err) => {
-            tracing::error!(run_id = %job.run_id, error = %err, "failed to load findings");
-            stage_outcomes.insert("load_findings".into(), json!("db_error"));
-            finish_run(
-                pool,
-                &job,
-                "failed",
-                "failed",
-                Some("findings_load_error"),
-                &stage_outcomes,
-                RunMetricContext::early(run_started),
-            )
-            .await;
-            return;
-        }
-    };
+    let findings =
+        match load_selected_findings(pool, job.team_id, job.case_id, &job.selected_finding_ids)
+            .await
+        {
+            Ok(f) => f,
+            Err(err) => {
+                tracing::error!(run_id = %job.run_id, error = %err, "failed to load findings");
+                stage_outcomes.insert("load_findings".into(), json!("db_error"));
+                finish_run(
+                    pool,
+                    &job,
+                    "failed",
+                    "failed",
+                    Some("findings_load_error"),
+                    &stage_outcomes,
+                    RunMetricContext::early(run_started),
+                )
+                .await;
+                return;
+            }
+        };
 
     if findings.is_empty() {
         stage_outcomes.insert("load_findings".into(), json!("no_linked_findings"));
@@ -182,7 +177,8 @@ pub async fn execute_job_with_endpoints(
             );
             sources = report.sources;
         }
-        Some(Err(err_category)) => {
+        Some(Err(err)) => {
+            let err_category = err.code();
             stage_outcomes.insert("tavily".into(), json!("degraded"));
             log_stage_telemetry(
                 job.run_id,
@@ -329,7 +325,8 @@ pub async fn execute_job_with_endpoints(
             );
             d
         }
-        Err(err_category) => {
+        Err(err) => {
+            let err_category = err.code();
             stage_outcomes.insert("slm".into(), json!(err_category));
             log_stage_telemetry(
                 job.run_id,
@@ -511,7 +508,8 @@ pub async fn execute_job_with_endpoints(
                             None,
                         )
                     }
-                    Err(err_category) => {
+                    Err(err) => {
+                        let err_category = err.code();
                         stage_outcomes.insert("neon".into(), json!(err_category));
                         log_stage_telemetry(
                             job.run_id,

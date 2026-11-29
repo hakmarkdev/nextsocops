@@ -19,10 +19,19 @@ pub const MAX_QUEUED_PER_TEAM: i64 = 10;
 pub const INVESTIGATION_NOTIFY_CHANNEL: &str = "investigation_jobs";
 
 pub const ALLOWED_TOPICS: &[(&str, &str)] = &[
-    ("cve_applicability", "vulnerability advisory affected fixed versions"),
+    (
+        "cve_applicability",
+        "vulnerability advisory affected fixed versions",
+    ),
     ("kev_exploitation", "CISA KEV active exploitation advisory"),
-    ("vendor_mitigation", "vendor security advisory mitigation workaround"),
-    ("distro_backport", "Ubuntu Red Hat Debian security advisory backport"),
+    (
+        "vendor_mitigation",
+        "vendor security advisory mitigation workaround",
+    ),
+    (
+        "distro_backport",
+        "Ubuntu Red Hat Debian security advisory backport",
+    ),
 ];
 
 pub const ALLOWED_PRODUCTS: &[(&str, &str)] = &[
@@ -191,6 +200,7 @@ fn lookup_product(slug: &str) -> Result<&'static str, ApiError> {
         .ok_or_else(|| ApiError::Unprocessable(format!("unknown product_slug: {slug}")))
 }
 
+#[must_use]
 pub fn canonical_investigation_digest(
     selected_finding_ids: &[Uuid],
     normalized_inputs: &StructuredQueryInputs,
@@ -274,14 +284,13 @@ async fn start_investigation(
         .await?;
 
     // Lock the case row FOR UPDATE so concurrent case close / finding detach cannot race.
-    let case_status: String = sqlx::query_scalar(
-        "SELECT status FROM cases WHERE id = $1 AND team_id = $2 FOR UPDATE",
-    )
-    .bind(case_id)
-    .bind(user.team_id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(ApiError::NotFound)?;
+    let case_status: String =
+        sqlx::query_scalar("SELECT status FROM cases WHERE id = $1 AND team_id = $2 FOR UPDATE")
+            .bind(case_id)
+            .bind(user.team_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(ApiError::NotFound)?;
 
     // Idempotent replay check before queue cap or state checks
     if let Some(existing) = sqlx::query(
@@ -396,13 +405,12 @@ async fn list_investigations(
     user: AuthUser,
     ApiPath(case_id): ApiPath<Uuid>,
 ) -> Result<Json<Vec<InvestigationRunView>>, ApiError> {
-    let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM cases WHERE id = $1 AND team_id = $2)",
-    )
-    .bind(case_id)
-    .bind(user.team_id)
-    .fetch_one(&state.db)
-    .await?;
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM cases WHERE id = $1 AND team_id = $2)")
+            .bind(case_id)
+            .bind(user.team_id)
+            .fetch_one(&state.db)
+            .await?;
     if !exists {
         return Err(ApiError::NotFound);
     }
@@ -559,7 +567,10 @@ mod tests {
             product_slug: Some("openssl".into()),
         })
         .unwrap();
-        assert_eq!(q2, "OpenSSL Ubuntu Red Hat Debian security advisory backport");
+        assert_eq!(
+            q2,
+            "OpenSSL Ubuntu Red Hat Debian security advisory backport"
+        );
 
         // Rejects invalid CVE
         assert!(build_public_query(&StructuredQueryInputs {

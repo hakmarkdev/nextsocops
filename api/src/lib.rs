@@ -5,6 +5,7 @@ pub mod error;
 pub mod extractors;
 pub mod providers;
 pub mod routes;
+pub mod shutdown;
 pub mod storage;
 pub mod worker;
 
@@ -13,6 +14,7 @@ use axum::http::StatusCode;
 use axum::routing::{any, get, get_service};
 use axum::{Json, Router};
 use config::Config;
+use error::AppStateError;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::path::{Path, PathBuf};
@@ -29,16 +31,28 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new(config: Config, db: PgPool) -> Self {
+    /// Builds application state fallibly, validating optional ClickHouse settings and TLS client construction.
+    pub fn try_new(config: Config, db: PgPool) -> Result<Self, AppStateError> {
         let clickhouse = if config.enable_clickhouse {
-            Some(
-                storage::clickhouse::ClickHouseClient::from_config(&config)
-                    .expect("valid ClickHouse configuration"),
-            )
+            Some(storage::clickhouse::ClickHouseClient::from_config(&config)?)
         } else {
             None
         };
-        Self::with_clickhouse(config, db, clickhouse)
+        let http = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        Ok(Self {
+            config: Arc::new(config),
+            db,
+            http,
+            oidc: auth::OidcCache::default(),
+            clickhouse,
+        })
+    }
+
+    pub fn new(config: Config, db: PgPool) -> Self {
+        Self::try_new(config, db).expect("valid AppState configuration")
     }
 
     pub fn with_clickhouse(
@@ -133,7 +147,10 @@ where
         tracing::warn!(error_kind = kind, sqlstate = ?sqlstate, "postgres readiness check failed");
     }
     if let Err(ref err) = ch_res {
-        tracing::warn!(error_category = err.category(), "clickhouse readiness check failed");
+        tracing::warn!(
+            error_category = err.category(),
+            "clickhouse readiness check failed"
+        );
     }
 
     if pg_res.is_ok() && ch_res.is_ok() {

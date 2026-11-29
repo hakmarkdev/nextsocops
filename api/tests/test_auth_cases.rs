@@ -85,7 +85,16 @@ async fn oidc_discovery_jwks_claims_and_redirect_hardening_without_database() {
     bad_cfg.oidc_issuer_url = mismatched_idp.issuer.clone();
     let bad_app = build_router(AppState::new(bad_cfg, lazy_pool.clone()));
 
-    let (st, _, _) = send_request_raw(&bad_app, Method::GET, "/api/auth/login", None, false, None, &[]).await;
+    let (st, _, _) = send_request_raw(
+        &bad_app,
+        Method::GET,
+        "/api/auth/login",
+        None,
+        false,
+        None,
+        &[],
+    )
+    .await;
     assert_eq!(st, StatusCode::BAD_GATEWAY);
 
     // 2. Valid discovery server for testing callback error cases + flow cookie clearing
@@ -406,15 +415,21 @@ async fn auth_csrf_tenant_isolation_and_case_lifecycle() {
     let app = build_test_app(pool.clone(), url);
 
     let analyst_a = create_team_and_member(&pool, "SOC-Alpha", "Alice", "analyst", true).await;
-    let analyst_b =
-        create_member_in_team(&pool, analyst_a.team_id, "Bob", "analyst", true).await;
+    let analyst_b = create_member_in_team(&pool, analyst_a.team_id, "Bob", "analyst", true).await;
     let reader = create_member_in_team(&pool, analyst_a.team_id, "Carol", "reader", true).await;
     let inactive = create_member_in_team(&pool, analyst_a.team_id, "Dan", "analyst", false).await;
     let other_team = create_team_and_member(&pool, "SOC-Beta", "Eve", "analyst", true).await;
 
     // Inactive member rejected with 401
-    let (status, _) =
-        send_json(&app, Method::GET, "/api/session", Some(&inactive), false, None).await;
+    let (status, _) = send_json(
+        &app,
+        Method::GET,
+        "/api/session",
+        Some(&inactive),
+        false,
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
     // CSRF Origin-only (missing token) -> 403 csrf_mismatch
@@ -495,14 +510,28 @@ async fn auth_csrf_tenant_isolation_and_case_lifecycle() {
     );
 
     // Invalid UUID path parameter -> 422 JSON
-    let (status, body) =
-        send_json(&app, Method::GET, "/api/cases/not-a-uuid", Some(&analyst_a), false, None).await;
+    let (status, body) = send_json(
+        &app,
+        Method::GET,
+        "/api/cases/not-a-uuid",
+        Some(&analyst_a),
+        false,
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body["error"], json!("validation_error"));
 
     // Invalid query parameter -> 422 JSON
-    let (status, body) =
-        send_json(&app, Method::GET, "/api/cases?limit=abc", Some(&analyst_a), false, None).await;
+    let (status, body) = send_json(
+        &app,
+        Method::GET,
+        "/api/cases?limit=abc",
+        Some(&analyst_a),
+        false,
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body["error"], json!("validation_error"));
 

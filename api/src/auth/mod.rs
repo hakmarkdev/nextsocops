@@ -12,7 +12,7 @@ pub use extractors::{
 };
 pub use oidc::OidcCache;
 
-use crate::error::sanitize_sqlx_error;
+use crate::error::{sanitize_sqlx_error, ParseEnumError};
 use crate::AppState;
 use axum::extract::{Query, State};
 use axum::http::header::SET_COOKIE;
@@ -28,6 +28,8 @@ use cookies::{
 use oidc::{fetch_discovery, verify_id_token};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row};
+use std::fmt;
+use std::str::FromStr;
 use url::Url;
 use uuid::Uuid;
 
@@ -42,7 +44,7 @@ pub enum MemberRole {
 }
 
 impl MemberRole {
-    pub fn as_str(&self) -> &'static str {
+    pub const fn as_str(&self) -> &'static str {
         match self {
             MemberRole::Analyst => "analyst",
             MemberRole::Reader => "reader",
@@ -55,6 +57,23 @@ impl MemberRole {
             "reader" => Some(MemberRole::Reader),
             _ => None,
         }
+    }
+}
+
+impl fmt::Display for MemberRole {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for MemberRole {
+    type Err = ParseEnumError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s).ok_or_else(|| ParseEnumError {
+            kind: "member_role",
+            value: s.to_string(),
+        })
     }
 }
 
@@ -251,7 +270,9 @@ async fn callback_inner(
     })?
     .ok_or_else(|| AuthError::forbidden("member_not_provisioned"))?;
 
-    let member_id: Uuid = member_row.try_get("id").map_err(|_| AuthError::internal())?;
+    let member_id: Uuid = member_row
+        .try_get("id")
+        .map_err(|_| AuthError::internal())?;
     let active: bool = member_row
         .try_get("active")
         .map_err(|_| AuthError::internal())?;
@@ -354,5 +375,10 @@ mod tests {
         assert_eq!(MemberRole::parse("analyst"), Some(MemberRole::Analyst));
         assert_eq!(MemberRole::parse("reader"), Some(MemberRole::Reader));
         assert_eq!(MemberRole::parse("admin"), None);
+        assert_eq!(
+            "analyst".parse::<MemberRole>().unwrap().to_string(),
+            "analyst"
+        );
+        assert!("admin".parse::<MemberRole>().is_err());
     }
 }

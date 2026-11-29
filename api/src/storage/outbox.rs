@@ -1,4 +1,4 @@
-use crate::error::sanitize_sqlx_error;
+use crate::error::{sanitize_sqlx_error, ParseEnumError};
 use crate::storage::clickhouse::{
     ChCaseEventRow, ChFindingRow, ChInvestigationMetricRow, ChSourceRow, ClickHouseClient,
     ClickHouseError,
@@ -9,6 +9,8 @@ use serde_json::Value;
 use sqlx::postgres::PgListener;
 use sqlx::{PgConnection, PgPool, Row};
 use std::collections::BTreeMap;
+use std::fmt;
+use std::str::FromStr;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -28,7 +30,8 @@ pub enum OutboxTopic {
 }
 
 impl OutboxTopic {
-    pub fn as_str(&self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
         match self {
             OutboxTopic::Finding => "finding",
             OutboxTopic::CaseEvent => "case_event",
@@ -37,7 +40,8 @@ impl OutboxTopic {
         }
     }
 
-    pub fn table_name(&self) -> &'static str {
+    #[must_use]
+    pub const fn table_name(&self) -> &'static str {
         match self {
             OutboxTopic::Finding => "findings",
             OutboxTopic::CaseEvent => "case_events",
@@ -47,12 +51,58 @@ impl OutboxTopic {
     }
 
     pub fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "finding" => Some(OutboxTopic::Finding),
-            "case_event" => Some(OutboxTopic::CaseEvent),
-            "investigation_source" => Some(OutboxTopic::InvestigationSource),
-            "investigation_metric" => Some(OutboxTopic::InvestigationMetric),
-            _ => None,
+        raw.parse().ok()
+    }
+}
+
+impl fmt::Display for OutboxTopic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for OutboxTopic {
+    type Err = ParseEnumError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim() {
+            "finding" => Ok(OutboxTopic::Finding),
+            "case_event" => Ok(OutboxTopic::CaseEvent),
+            "investigation_source" => Ok(OutboxTopic::InvestigationSource),
+            "investigation_metric" => Ok(OutboxTopic::InvestigationMetric),
+            other => Err(ParseEnumError {
+                kind: "outbox_topic",
+                value: other.to_string(),
+            }),
+        }
+    }
+}
+
+/// Sanitized error type returned by ClickHouse outbox relay operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum OutboxError {
+    #[error("outbox_begin:{0}")]
+    Begin(&'static str),
+    #[error("outbox_claim:{0}")]
+    Claim(&'static str),
+    #[error("outbox_claim_commit:{0}")]
+    ClaimCommit(&'static str),
+    #[error("outbox_decode:{0}")]
+    Decode(&'static str),
+    #[error("outbox_delete:{0}")]
+    Delete(&'static str),
+    #[error("clickhouse:http_{0}")]
+    ClickHouseHttp(u16),
+    #[error("clickhouse:{0}")]
+    ClickHouse(&'static str),
+}
+
+impl OutboxError {
+    #[must_use]
+    pub fn from_clickhouse(err: &ClickHouseError) -> Self {
+        match err {
+            ClickHouseError::HttpStatus(code) => Self::ClickHouseHttp(*code),
+            _ => Self::ClickHouse(err.category()),
         }
     }
 }
@@ -81,19 +131,20 @@ pub fn metric_outbox_payload(row: &ChInvestigationMetricRow) -> Value {
     serde_json::to_value(row).expect("serializable ChInvestigationMetricRow")
 }
 
+#[must_use]
 pub fn compute_backoff_secs(attempts: i32) -> i64 {
     let exp = attempts.clamp(1, 10) as u32;
     2_i64.saturating_pow(exp).min(MAX_BACKOFF_SECS)
 }
 
+#[must_use]
 pub fn sanitize_outbox_error(err: &ClickHouseError) -> String {
-    match err {
-        ClickHouseError::HttpStatus(code) => format!("clickhouse:http_{code}"),
-        _ => format!("clickhouse:{}", err.category()),
-    }
+    OutboxError::from_clickhouse(err).to_string()
 }
 
-pub fn group_rows_by_topic(rows: Vec<ClaimedOutboxRow>) -> BTreeMap<OutboxTopic, Vec<ClaimedOutboxRow>> {
+pub fn group_rows_by_topic(
+    rows: Vec<ClaimedOutboxRow>,
+) -> BTreeMap<OutboxTopic, Vec<ClaimedOutboxRow>> {
     let mut grouped: BTreeMap<OutboxTopic, Vec<ClaimedOutboxRow>> = BTreeMap::new();
     for row in rows {
         grouped.entry(row.topic).or_default().push(row);
@@ -199,12 +250,12 @@ pub async fn flush_outbox_batch(
     pool: &PgPool,
     ch: &ClickHouseClient,
     batch_size: i64,
-) -> Result<usize, String> {
+) -> Result<usize, OutboxError> {
     let clamped_batch = batch_size.clamp(1, 1000);
     let mut tx = pool
         .begin()
         .await
-        .map_err(|e| format!("outbox_begin:{}", sanitize_sqlx_error(&e).0))?;
+        .map_err(|e| OutboxError::Begin(sanitize_sqlx_error(&e).0))?;
 
     let rows = sqlx::query(
         r#"
@@ -227,11 +278,11 @@ pub async fn flush_outbox_batch(
     .bind(VISIBILITY_TIMEOUT_SECS as f64)
     .fetch_all(&mut *tx)
     .await
-    .map_err(|e| format!("outbox_claim:{}", sanitize_sqlx_error(&e).0))?;
+    .map_err(|e| OutboxError::Claim(sanitize_sqlx_error(&e).0))?;
 
     tx.commit()
         .await
-        .map_err(|e| format!("outbox_claim_commit:{}", sanitize_sqlx_error(&e).0))?;
+        .map_err(|e| OutboxError::ClaimCommit(sanitize_sqlx_error(&e).0))?;
 
     if rows.is_empty() {
         return Ok(0);
@@ -242,16 +293,16 @@ pub async fn flush_outbox_batch(
     for r in rows {
         let seq: i64 = r
             .try_get("seq")
-            .map_err(|e| format!("outbox_decode:{}", sanitize_sqlx_error(&e).0))?;
+            .map_err(|e| OutboxError::Decode(sanitize_sqlx_error(&e).0))?;
         let topic_str: String = r
             .try_get("topic")
-            .map_err(|e| format!("outbox_decode:{}", sanitize_sqlx_error(&e).0))?;
+            .map_err(|e| OutboxError::Decode(sanitize_sqlx_error(&e).0))?;
         let payload: Value = r
             .try_get("payload")
-            .map_err(|e| format!("outbox_decode:{}", sanitize_sqlx_error(&e).0))?;
+            .map_err(|e| OutboxError::Decode(sanitize_sqlx_error(&e).0))?;
         let attempts: i32 = r
             .try_get("attempts")
-            .map_err(|e| format!("outbox_decode:{}", sanitize_sqlx_error(&e).0))?;
+            .map_err(|e| OutboxError::Decode(sanitize_sqlx_error(&e).0))?;
 
         match OutboxTopic::parse(&topic_str) {
             Some(topic) => claimed.push(ClaimedOutboxRow {
@@ -278,9 +329,9 @@ pub async fn flush_claimed_grouped(
     pool: Option<&PgPool>,
     ch: &ClickHouseClient,
     mut grouped: BTreeMap<OutboxTopic, Vec<ClaimedOutboxRow>>,
-) -> Result<usize, String> {
+) -> Result<usize, OutboxError> {
     let mut total_flushed = 0usize;
-    let mut first_err: Option<String> = None;
+    let mut first_err: Option<OutboxError> = None;
 
     for topic in TOPIC_FLUSH_ORDER {
         let Some(entries) = grouped.remove(&topic) else {
@@ -340,7 +391,7 @@ async fn flush_typed_topic<T>(
     ch: &ClickHouseClient,
     topic: OutboxTopic,
     entries: Vec<ClaimedOutboxRow>,
-) -> Result<usize, String>
+) -> Result<usize, OutboxError>
 where
     T: Serialize + DeserializeOwned,
 {
@@ -368,27 +419,29 @@ where
         return Ok(0);
     }
 
-    match ch.insert_json_each_row(topic.table_name(), &typed_rows).await {
+    match ch
+        .insert_json_each_row(topic.table_name(), &typed_rows)
+        .await
+    {
         Ok(()) => {
             if let Some(pool) = pool {
                 sqlx::query("DELETE FROM clickhouse_outbox WHERE seq = ANY($1)")
                     .bind(&valid_seqs)
                     .execute(pool)
                     .await
-                    .map_err(|e| {
-                        format!("outbox_delete:{}", sanitize_sqlx_error(&e).0)
-                    })?;
+                    .map_err(|e| OutboxError::Delete(sanitize_sqlx_error(&e).0))?;
             }
             Ok(valid_seqs.len())
         }
         Err(err) => {
-            let reason = sanitize_outbox_error(&err);
+            let outbox_err = OutboxError::from_clickhouse(&err);
+            let reason = outbox_err.to_string();
             if let Some(pool) = pool {
                 for (seq, attempts) in valid_seqs.into_iter().zip(valid_attempts.into_iter()) {
                     mark_row_failed(pool, seq, attempts, &reason).await;
                 }
             }
-            Err(reason)
+            Err(outbox_err)
         }
     }
 }
@@ -593,11 +646,17 @@ mod tests {
         assert_eq!(grouped.get(&OutboxTopic::Finding).unwrap().len(), 2);
         assert_eq!(grouped.get(&OutboxTopic::CaseEvent).unwrap().len(), 1);
         assert_eq!(
-            grouped.get(&OutboxTopic::InvestigationSource).unwrap().len(),
+            grouped
+                .get(&OutboxTopic::InvestigationSource)
+                .unwrap()
+                .len(),
             1
         );
         assert_eq!(
-            grouped.get(&OutboxTopic::InvestigationMetric).unwrap().len(),
+            grouped
+                .get(&OutboxTopic::InvestigationMetric)
+                .unwrap()
+                .len(),
             1
         );
 
@@ -623,13 +682,8 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
 
-        let ch = ClickHouseClient::new(
-            &format!("http://{addr}"),
-            "nextsocops",
-            "nextsocops",
-            None,
-        )
-        .unwrap();
+        let ch = ClickHouseClient::new(&format!("http://{addr}"), "nextsocops", "nextsocops", None)
+            .unwrap();
 
         for (topic, entries) in grouped {
             match topic {
@@ -754,13 +808,8 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
 
-        let ch = ClickHouseClient::new(
-            &format!("http://{addr}"),
-            "nextsocops",
-            "nextsocops",
-            None,
-        )
-        .unwrap();
+        let ch = ClickHouseClient::new(&format!("http://{addr}"), "nextsocops", "nextsocops", None)
+            .unwrap();
 
         let grouped = group_rows_by_topic(vec![
             ClaimedOutboxRow {
@@ -803,6 +852,21 @@ mod tests {
         let err = flush_claimed_grouped(None, &ch, only_failing)
             .await
             .unwrap_err();
-        assert_eq!(err, "clickhouse:http_500");
+        assert_eq!(err, OutboxError::ClickHouseHttp(500));
+        assert_eq!(err.to_string(), "clickhouse:http_500");
+    }
+
+    #[test]
+    fn outbox_topic_display_and_from_str_roundtrip() {
+        for topic in [
+            OutboxTopic::Finding,
+            OutboxTopic::CaseEvent,
+            OutboxTopic::InvestigationSource,
+            OutboxTopic::InvestigationMetric,
+        ] {
+            let s = topic.to_string();
+            assert_eq!(s.parse::<OutboxTopic>().unwrap(), topic);
+        }
+        assert!("unknown".parse::<OutboxTopic>().is_err());
     }
 }

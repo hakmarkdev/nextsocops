@@ -1,6 +1,6 @@
 use nextsocops_api::config::Config;
 use nextsocops_api::storage::{outbox, postgres};
-use nextsocops_api::{auth, build_router, AppState};
+use nextsocops_api::{auth, build_router, shutdown, AppState};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
@@ -36,7 +36,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let bind_addr = config.bind_addr;
     let relay_pool = pool.clone();
-    let state = AppState::new(config, pool);
+    let state = AppState::try_new(config, pool)?;
     if let Some(ref ch) = state.clickhouse {
         ch.ensure_schema().await?;
         tracing::info!(database = %ch.database(), "clickhouse schema ensured");
@@ -46,7 +46,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let listener = TcpListener::bind(bind_addr).await?;
     tracing::info!(%bind_addr, "listening");
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown::shutdown_signal())
+        .await?;
 
     Ok(())
 }

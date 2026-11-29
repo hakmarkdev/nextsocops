@@ -250,8 +250,8 @@ impl ClickHouseClient {
             body.push('\n');
         }
 
-        let mut url =
-            Url::parse(&format!("{}/", self.base_url)).map_err(|_| ClickHouseError::InvalidConfig("url"))?;
+        let mut url = Url::parse(&format!("{}/", self.base_url))
+            .map_err(|_| ClickHouseError::InvalidConfig("url"))?;
         url.query_pairs_mut()
             .append_pair("query", &format!("INSERT INTO {table} FORMAT JSONEachRow"))
             .append_pair("wait_end_of_query", "1");
@@ -275,8 +275,8 @@ impl ClickHouseClient {
         sql_with_format: &str,
         params: &[(&str, &str)],
     ) -> Result<Vec<T>, ClickHouseError> {
-        let mut url =
-            Url::parse(&format!("{}/", self.base_url)).map_err(|_| ClickHouseError::InvalidConfig("url"))?;
+        let mut url = Url::parse(&format!("{}/", self.base_url))
+            .map_err(|_| ClickHouseError::InvalidConfig("url"))?;
         {
             let mut pairs = url.query_pairs_mut();
             for (k, v) in params {
@@ -350,7 +350,9 @@ impl ClickHouseClient {
             params.push(("cursor_id", cursor_id.to_string()));
         }
 
-        sql.push_str(" ORDER BY observed_at DESC, id DESC LIMIT {limit: UInt64} FORMAT JSONEachRow");
+        sql.push_str(
+            " ORDER BY observed_at DESC, id DESC LIMIT {limit: UInt64} FORMAT JSONEachRow",
+        );
         params.push(("limit", limit.max(1).to_string()));
 
         let param_refs: Vec<(&str, &str)> = params.iter().map(|(k, v)| (*k, v.as_str())).collect();
@@ -636,7 +638,8 @@ mod tests {
                           body: String| {
                         let state = state.clone();
                         async move {
-                            let is_select = body.contains("FORMAT JSONEachRow") && !body.starts_with("INSERT");
+                            let is_select =
+                                body.contains("FORMAT JSONEachRow") && !body.starts_with("INSERT");
                             state.calls.lock().unwrap().push(RecordedCall {
                                 path: "/".into(),
                                 query,
@@ -655,20 +658,19 @@ mod tests {
             );
 
         let base = spawn_mock_ch(app).await;
-        let client = ClickHouseClient::new(
-            &base,
-            "nextsocops",
-            "ch_user",
-            Some("ch_secret".into()),
-        )
-        .unwrap();
+        let client =
+            ClickHouseClient::new(&base, "nextsocops", "ch_user", Some("ch_secret".into()))
+                .unwrap();
 
         client.ping().await.unwrap();
         client.ensure_schema().await.unwrap();
 
         // Empty insert is a no-op (no HTTP request made)
         let empty: Vec<ChFindingRow> = vec![];
-        client.insert_json_each_row("findings", &empty).await.unwrap();
+        client
+            .insert_json_each_row("findings", &empty)
+            .await
+            .unwrap();
 
         let team_id = Uuid::new_v4();
         let finding = ChFindingRow {
@@ -683,7 +685,7 @@ mod tests {
             created_at: Utc::now(),
         };
         client
-            .insert_json_each_row("findings", &[finding.clone()])
+            .insert_json_each_row("findings", std::slice::from_ref(&finding))
             .await
             .unwrap();
 
@@ -704,8 +706,17 @@ mod tests {
 
         // Ping has user + key, no db header
         assert_eq!(calls[0].path, "/ping");
-        assert_eq!(calls[0].headers.get("x-clickhouse-user").map(String::as_str), Some("ch_user"));
-        assert_eq!(calls[0].headers.get("x-clickhouse-key").map(String::as_str), Some("ch_secret"));
+        assert_eq!(
+            calls[0]
+                .headers
+                .get("x-clickhouse-user")
+                .map(String::as_str),
+            Some("ch_user")
+        );
+        assert_eq!(
+            calls[0].headers.get("x-clickhouse-key").map(String::as_str),
+            Some("ch_secret")
+        );
 
         // Insert call checks URL params and NDJSON body
         let insert_call = &calls[6];
@@ -714,11 +725,17 @@ mod tests {
             Some("INSERT INTO findings FORMAT JSONEachRow")
         );
         assert_eq!(
-            insert_call.query.get("wait_end_of_query").map(String::as_str),
+            insert_call
+                .query
+                .get("wait_end_of_query")
+                .map(String::as_str),
             Some("1")
         );
         assert_eq!(
-            insert_call.headers.get("x-clickhouse-database").map(String::as_str),
+            insert_call
+                .headers
+                .get("x-clickhouse-database")
+                .map(String::as_str),
             Some("nextsocops")
         );
         assert!(insert_call.body.contains("OpenSSH exposure"));
@@ -738,7 +755,11 @@ mod tests {
     fn headers_to_map(headers: &HeaderMap) -> HashMap<String, String> {
         headers
             .iter()
-            .filter_map(|(k, v)| v.to_str().ok().map(|s| (k.as_str().to_ascii_lowercase(), s.to_string())))
+            .filter_map(|(k, v)| {
+                v.to_str()
+                    .ok()
+                    .map(|s| (k.as_str().to_ascii_lowercase(), s.to_string()))
+            })
             .collect()
     }
 

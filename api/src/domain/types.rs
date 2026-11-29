@@ -1,6 +1,9 @@
 use crate::auth::MemberRole;
+use crate::error::ParseEnumError;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::str::FromStr;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -13,7 +16,7 @@ pub enum Priority {
 }
 
 impl Priority {
-    pub fn as_str(&self) -> &'static str {
+    pub const fn as_str(&self) -> &'static str {
         match self {
             Priority::Low => "low",
             Priority::Medium => "medium",
@@ -33,6 +36,23 @@ impl Priority {
     }
 }
 
+impl fmt::Display for Priority {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for Priority {
+    type Err = ParseEnumError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s).ok_or_else(|| ParseEnumError {
+            kind: "priority",
+            value: s.to_string(),
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CaseStatus {
@@ -41,7 +61,7 @@ pub enum CaseStatus {
 }
 
 impl CaseStatus {
-    pub fn as_str(&self) -> &'static str {
+    pub const fn as_str(&self) -> &'static str {
         match self {
             CaseStatus::Open => "open",
             CaseStatus::Closed => "closed",
@@ -57,6 +77,23 @@ impl CaseStatus {
     }
 }
 
+impl fmt::Display for CaseStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for CaseStatus {
+    type Err = ParseEnumError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s).ok_or_else(|| ParseEnumError {
+            kind: "case_status",
+            value: s.to_string(),
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConfidenceLevel {
@@ -66,12 +103,38 @@ pub enum ConfidenceLevel {
 }
 
 impl ConfidenceLevel {
-    pub fn as_str(&self) -> &'static str {
+    pub const fn as_str(&self) -> &'static str {
         match self {
             ConfidenceLevel::Low => "low",
             ConfidenceLevel::Medium => "medium",
             ConfidenceLevel::High => "high",
         }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "low" => Some(ConfidenceLevel::Low),
+            "medium" => Some(ConfidenceLevel::Medium),
+            "high" => Some(ConfidenceLevel::High),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for ConfidenceLevel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for ConfidenceLevel {
+    type Err = ParseEnumError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s).ok_or_else(|| ParseEnumError {
+            kind: "confidence_level",
+            value: s.to_string(),
+        })
     }
 }
 
@@ -83,8 +146,45 @@ pub enum HandoffState {
     RecipientChanged,
 }
 
+impl HandoffState {
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            HandoffState::AwaitingAcknowledgment => "awaiting_acknowledgment",
+            HandoffState::Acknowledged => "acknowledged",
+            HandoffState::RecipientChanged => "recipient_changed",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "awaiting_acknowledgment" => Some(HandoffState::AwaitingAcknowledgment),
+            "acknowledged" => Some(HandoffState::Acknowledged),
+            "recipient_changed" => Some(HandoffState::RecipientChanged),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for HandoffState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for HandoffState {
+    type Err = ParseEnumError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s).ok_or_else(|| ParseEnumError {
+            kind: "handoff_state",
+            value: s.to_string(),
+        })
+    }
+}
+
 /// Computes the display state for a handoff revision.
 /// Reassignment takes precedence over acknowledgment status per design spec.
+#[must_use]
 pub fn compute_handoff_state(
     recipient_id: Uuid,
     current_assignee_id: Option<Uuid>,
@@ -237,5 +337,23 @@ mod tests {
         assert_eq!(Priority::parse("urgent"), None);
         assert_eq!(CaseStatus::parse("open"), Some(CaseStatus::Open));
         assert_eq!(CaseStatus::parse("archived"), None);
+
+        assert_eq!("high".parse::<Priority>().unwrap().to_string(), "high");
+        assert!("urgent".parse::<Priority>().is_err());
+        assert_eq!(
+            "closed".parse::<CaseStatus>().unwrap().to_string(),
+            "closed"
+        );
+        assert_eq!(
+            "medium".parse::<ConfidenceLevel>().unwrap().to_string(),
+            "medium"
+        );
+        assert_eq!(
+            "awaiting_acknowledgment"
+                .parse::<HandoffState>()
+                .unwrap()
+                .to_string(),
+            "awaiting_acknowledgment"
+        );
     }
 }

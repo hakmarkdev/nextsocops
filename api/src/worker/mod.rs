@@ -92,10 +92,7 @@ pub fn configured_worker_concurrency() -> usize {
         .unwrap_or(DEFAULT_MAX_CONCURRENCY)
 }
 
-/// Runs the production investigation worker loop:
-/// - Background lease reconciler on an independent `tokio::time::interval`
-/// - Bounded concurrent job execution via `Semaphore` + `tokio::spawn`
-/// - Resilient error logging and backoff on transient DB / `PgListener` errors
+/// Runs the production investigation worker loop until [`std::future::pending()`].
 pub async fn run_worker_loop(
     pool: PgPool,
     http: reqwest::Client,
@@ -103,6 +100,33 @@ pub async fn run_worker_loop(
     kev_cache: KevCache,
     endpoints: Arc<WorkerEndpoints>,
 ) {
+    run_worker_until(
+        pool,
+        http,
+        config,
+        kev_cache,
+        endpoints,
+        std::future::pending(),
+    )
+    .await;
+}
+
+/// Runs the production investigation worker loop until `shutdown` resolves:
+/// - Background lease reconciler on an independent `tokio::time::interval`
+/// - Bounded concurrent job execution via `Semaphore` + `tokio::spawn`
+/// - Resilient error logging and backoff on transient DB / `PgListener` errors
+/// - Stops claiming new jobs cleanly on `SIGINT`/`SIGTERM`
+pub async fn run_worker_until<F>(
+    pool: PgPool,
+    http: reqwest::Client,
+    config: Arc<Config>,
+    kev_cache: KevCache,
+    endpoints: Arc<WorkerEndpoints>,
+    shutdown: F,
+) where
+    F: std::future::Future<Output = ()> + Send,
+{
+    tokio::pin!(shutdown);
     let max_concurrency = configured_worker_concurrency();
     tracing::info!(
         max_concurrency,
@@ -142,16 +166,43 @@ pub async fn run_worker_loop(
     }
 
     let semaphore = Arc::new(Semaphore::new(max_concurrency));
-    let mut listener: Option<PgListener> = connect_listener(&pool).await;
+    let mut listener: Option<PgListener> = tokio::select! {
+        biased;
+        _ = &mut shutdown => {
+            tracing::info!("worker shutdown signal received; exiting before listener init");
+            return;
+        }
+        l = connect_listener(&pool) => l,
+    };
 
     loop {
         // Acquire a concurrency slot before claiming from PostgreSQL.
-        let Ok(permit) = semaphore.clone().acquire_owned().await else {
-            tracing::error!("worker semaphore closed; stopping");
-            return;
+        let permit = tokio::select! {
+            biased;
+            _ = &mut shutdown => {
+                tracing::info!("worker shutdown signal received; stopping new job claims");
+                return;
+            }
+            res = semaphore.clone().acquire_owned() => match res {
+                Ok(p) => p,
+                Err(_) => {
+                    tracing::error!("worker semaphore closed; stopping");
+                    return;
+                }
+            }
         };
 
-        match claim_next_job(&pool).await {
+        let claim_result = tokio::select! {
+            biased;
+            _ = &mut shutdown => {
+                drop(permit);
+                tracing::info!("worker shutdown signal received; stopping worker loop");
+                return;
+            }
+            res = claim_next_job(&pool) => res,
+        };
+
+        match claim_result {
             Ok(Some(job)) => {
                 tracing::info!(
                     run_id = %job.run_id,
@@ -186,24 +237,45 @@ pub async fn run_worker_loop(
             Err(err) => {
                 drop(permit);
                 tracing::error!(error = %err, "claim_next_job failed; backing off");
-                tokio::time::sleep(POLL_FALLBACK).await;
-                continue;
+                tokio::select! {
+                    biased;
+                    _ = &mut shutdown => {
+                        tracing::info!("worker shutdown signal received during backoff");
+                        return;
+                    }
+                    _ = tokio::time::sleep(POLL_FALLBACK) => continue,
+                }
             }
         }
 
-        // Wait for PG NOTIFY wake-up or 2-second poll fallback.
+        // Wait for PG NOTIFY wake-up, 2-second poll fallback, or shutdown signal.
         if let Some(ref mut pg_listener) = listener {
-            match tokio::time::timeout(POLL_FALLBACK, pg_listener.recv()).await {
-                Ok(Ok(_)) => {}
-                Ok(Err(err)) => {
-                    tracing::warn!(error = %err, "pg listener disconnected; will reconnect");
-                    listener = None;
+            tokio::select! {
+                biased;
+                _ = &mut shutdown => {
+                    tracing::info!("worker shutdown signal received; exiting worker loop");
+                    return;
                 }
-                Err(_) => {}
+                res = tokio::time::timeout(POLL_FALLBACK, pg_listener.recv()) => match res {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(err)) => {
+                        tracing::warn!(error = %err, "pg listener disconnected; will reconnect");
+                        listener = None;
+                    }
+                    Err(_) => {}
+                }
             }
         } else {
-            tokio::time::sleep(POLL_FALLBACK).await;
-            listener = connect_listener(&pool).await;
+            tokio::select! {
+                biased;
+                _ = &mut shutdown => {
+                    tracing::info!("worker shutdown signal received; exiting worker loop");
+                    return;
+                }
+                _ = tokio::time::sleep(POLL_FALLBACK) => {
+                    listener = connect_listener(&pool).await;
+                }
+            }
         }
     }
 }
@@ -361,4 +433,58 @@ pub async fn execute_job(
 ) {
     let endpoints = WorkerEndpoints::from_env();
     execute_job_with_endpoints(pool, http, config, kev_cache, &endpoints, job, TOTAL_BUDGET).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::postgres::PgPoolOptions;
+
+    #[tokio::test]
+    async fn run_worker_until_exits_cleanly_on_shutdown() {
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://nextsocops:nextsocops@127.0.0.1:1/unused")
+            .unwrap();
+        let http = build_worker_http_client().unwrap();
+        let config = Arc::new(Config {
+            app_origin: "http://127.0.0.1:3000".into(),
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            session_cookie_secure: false,
+            database_url: "postgres://nextsocops:nextsocops@127.0.0.1:1/unused".into(),
+            oidc_issuer_url: "http://127.0.0.1:8081/realms/nextsocops".into(),
+            oidc_discovery_url: None,
+            oidc_client_id: "nextsocops-web".into(),
+            oidc_client_secret: "nextsocops-dev-secret".into(),
+            oidc_redirect_uri: "http://127.0.0.1:3000/api/auth/callback".into(),
+            tavily_api_key: None,
+            gemini_api_key: None,
+            slm_base_url: "http://127.0.0.1:8080/v1".into(),
+            slm_model: "distil".into(),
+            slm_api_key: None,
+            enable_investigations: true,
+            enable_neon: false,
+            enable_clickhouse: false,
+            clickhouse_url: "http://127.0.0.1:8123".into(),
+            clickhouse_database: "nextsocops".into(),
+            clickhouse_user: "nextsocops".into(),
+            clickhouse_password: Some("nextsocops".into()),
+            web_build_dir: None,
+        });
+        let kev_cache = KevCache::default();
+        let endpoints = Arc::new(WorkerEndpoints::from_env());
+
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            run_worker_until(
+                pool,
+                http,
+                config,
+                kev_cache,
+                endpoints,
+                std::future::ready(()),
+            ),
+        )
+        .await
+        .expect("worker loop should return immediately on shutdown signal");
+    }
 }
