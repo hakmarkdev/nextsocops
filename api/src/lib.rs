@@ -58,3 +58,15 @@ async fn readyz(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn healthz_returns_ok() {
+        let (status, Json(body)) = healthz().await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, json!({ "status": "ok" }));
+    }
+}

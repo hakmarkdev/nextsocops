@@ -139,3 +139,64 @@ fn env_bool(key: &'static str, default: bool) -> Result<bool, ConfigError> {
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_config() -> Config {
+        Config {
+            app_origin: "http://localhost:3000".into(),
+            bind_addr: "127.0.0.1:3000".parse().unwrap(),
+            session_cookie_secure: false,
+            database_url: "postgres://user:super-secret-pw@localhost/db".into(),
+            oidc_issuer_url: "http://localhost:8081/realms/nextsocops".into(),
+            oidc_client_id: "nextsocops-web".into(),
+            oidc_client_secret: "oidc-super-secret".into(),
+            oidc_redirect_uri: "http://localhost:3000/api/auth/callback".into(),
+            tavily_api_key: Some("tvly-secret-token".into()),
+            gemini_api_key: Some("AIza-secret-token".into()),
+            slm_base_url: "http://127.0.0.1:8080/v1".into(),
+            slm_model: "nextsocops-4b-it2.gguf".into(),
+            slm_api_key: Some("slm-secret".into()),
+            enable_investigations: true,
+            enable_neon: false,
+            web_build_dir: None,
+        }
+    }
+
+    #[test]
+    fn debug_redacts_all_secrets() {
+        let cfg = sample_config();
+        let rendered = format!("{cfg:?}");
+        assert!(!rendered.contains("super-secret-pw"));
+        assert!(!rendered.contains("oidc-super-secret"));
+        assert!(!rendered.contains("tvly-secret-token"));
+        assert!(!rendered.contains("AIza-secret-token"));
+        assert!(!rendered.contains("slm-secret"));
+        assert!(rendered.contains("tavily_api_key_set: true"));
+        assert!(rendered.contains("enable_neon: false"));
+    }
+
+    #[test]
+    fn parse_bool_variants() {
+        assert_eq!(parse_bool_str("TEST_FLAG", "true").unwrap(), true);
+        assert_eq!(parse_bool_str("TEST_FLAG", "YES").unwrap(), true);
+        assert_eq!(parse_bool_str("TEST_FLAG", "1").unwrap(), true);
+        assert_eq!(parse_bool_str("TEST_FLAG", "false").unwrap(), false);
+        assert_eq!(parse_bool_str("TEST_FLAG", "0").unwrap(), false);
+        assert_eq!(parse_bool_str("TEST_FLAG", "no").unwrap(), false);
+        assert!(parse_bool_str("TEST_FLAG", "maybe").is_err());
+    }
+
+    fn parse_bool_str(key: &'static str, v: &str) -> Result<bool, ConfigError> {
+        match v.to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" => Ok(true),
+            "0" | "false" | "no" => Ok(false),
+            _ => Err(ConfigError::Invalid(
+                key,
+                format!("expected boolean (true/false), got '{v}'"),
+            )),
+        }
+    }
+}

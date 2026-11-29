@@ -753,5 +753,68 @@ mod tests {
 
         headers.insert("x-csrf-token", HeaderValue::from_static("tok"));
         assert!(require_csrf_and_origin(&headers, "http://localhost:3000", "tok").is_ok());
+        assert!(require_csrf_and_origin(&headers, "http://localhost:3000/", "tok").is_ok());
+    }
+
+    #[test]
+    fn expired_flow_cookie_is_rejected() {
+        let flow = OidcFlowCookie {
+            state: "st-expired".into(),
+            nonce: "nc-expired".into(),
+            code_verifier: "cv-expired".into(),
+            expires_at: (Utc::now() - Duration::seconds(5)).timestamp(),
+        };
+        let signed = sign_flow_cookie(&flow, "secret-key").unwrap();
+        let err = verify_flow_cookie(&signed, "secret-key").unwrap_err();
+        assert_eq!(err.status, StatusCode::BAD_REQUEST);
+        assert_eq!(err.message, "expired_oidc_flow");
+    }
+
+    #[test]
+    fn cookie_extraction_and_builder() {
+        let mut headers = HeaderMap::new();
+        headers.append(COOKIE, HeaderValue::from_static("other=1; nextsocops_session=abc123; trailing=2"));
+        assert_eq!(
+            extract_cookie(&headers, SESSION_COOKIE_NAME).as_deref(),
+            Some("abc123")
+        );
+        assert_eq!(extract_cookie(&headers, "missing"), None);
+
+        let insecure = build_cookie_header("c", "v", "/", 60, false);
+        assert!(insecure.contains("HttpOnly"));
+        assert!(insecure.contains("SameSite=Lax"));
+        assert!(!insecure.contains("; Secure"));
+
+        let secure = build_cookie_header("c", "v", "/", 60, true);
+        assert!(secure.contains("; Secure"));
+    }
+
+    #[test]
+    fn token_hashing_and_role_checks() {
+        let h1 = hash_token("opaque-token");
+        let h2 = hash_token("opaque-token");
+        assert_eq!(h1, h2);
+        assert_eq!(h1.len(), 64);
+        assert_ne!(h1, hash_token("other-token"));
+
+        assert_eq!(MemberRole::parse("analyst"), Some(MemberRole::Analyst));
+        assert_eq!(MemberRole::parse("reader"), Some(MemberRole::Reader));
+        assert_eq!(MemberRole::parse("admin"), None);
+
+        let reader = AuthUser {
+            member_id: Uuid::new_v4(),
+            team_id: Uuid::new_v4(),
+            display_name: "Carol".into(),
+            role: MemberRole::Reader,
+            csrf_token: "t".into(),
+            session_token_hash: h1.clone(),
+        };
+        assert_eq!(require_analyst(&reader).unwrap_err().status, StatusCode::FORBIDDEN);
+
+        let analyst = AuthUser {
+            role: MemberRole::Analyst,
+            ..reader
+        };
+        assert!(require_analyst(&analyst).is_ok());
     }
 }
