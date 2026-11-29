@@ -361,13 +361,9 @@ pub fn is_confirming_cisa_kev_source(
         return false;
     }
     let combined_lower = combined_upper.to_ascii_lowercase();
-    if combined_lower.contains("not listed")
-        || combined_lower.contains("not in the kev")
-        || combined_lower.contains("not in cisa kev")
-    {
-        return false;
-    }
-    true
+    !combined_lower.contains("not listed")
+        && !combined_lower.contains("not in the kev")
+        && !combined_lower.contains("not in cisa kev")
 }
 
 /// Validates that a retrieved advisory URL uses https://, has no userinfo or non-default port,

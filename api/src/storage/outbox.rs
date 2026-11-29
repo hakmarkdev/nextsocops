@@ -437,7 +437,7 @@ where
             let outbox_err = OutboxError::from_clickhouse(&err);
             let reason = outbox_err.to_string();
             if let Some(pool) = pool {
-                for (seq, attempts) in valid_seqs.into_iter().zip(valid_attempts.into_iter()) {
+                for (seq, attempts) in valid_seqs.into_iter().zip(valid_attempts) {
                     mark_row_failed(pool, seq, attempts, &reason).await;
                 }
             }
