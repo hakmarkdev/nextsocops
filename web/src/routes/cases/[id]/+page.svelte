@@ -1,6 +1,6 @@
 <script lang="ts">
   import { page } from '$app/state';
-  import { getContext } from 'svelte';
+  import { getContext, untrack } from 'svelte';
   import {
     ApiClientError,
     createFinding,
@@ -200,7 +200,7 @@
   }
 
   $effect(() => {
-    const _session = sessionCtx.current;
+    const memberId = sessionCtx.current?.member_id ?? null;
     const _id = caseId;
 
     caseAbortController?.abort();
@@ -220,7 +220,7 @@
     notice = null;
     error = null;
 
-    if (!_session) {
+    if (!memberId) {
       loading = false;
       return;
     }
@@ -231,7 +231,9 @@
       return;
     }
 
-    void refreshCase();
+    untrack(() => {
+      void refreshCase();
+    });
 
     return () => {
       caseAbortController?.abort();

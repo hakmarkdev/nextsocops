@@ -61,6 +61,8 @@ test('two-analyst shift handoff, acknowledgment receipt, revision, and deep-link
     // 2. Analyst B signs in, opens My cases, reads the deep link, reloads, and acknowledges rev 1
     await signInViaKeycloak(pageB, 'analyst-b', 'analyst-b-pass');
     await pageB.getByRole('link', { name: new RegExp(caseTitle) }).click();
+    await expect(pageB).toHaveURL(/\/cases\/[0-9a-f-]{36}$/);
+    await expect(pageB.getByRole('heading', { name: caseTitle })).toBeVisible();
     await expect(pageB.getByText('Awaiting acknowledgment')).toBeVisible();
 
     // Deep-link reload survives cleanly via Axum SPA fallback
@@ -281,6 +283,7 @@ test('analyst bulk-ingests SIEM findings, filters finding lake on case page, lin
 
   const existingSelect = page.getByLabel('Link existing team finding');
   await expect(existingSelect).toBeVisible();
+  await expect(existingSelect.locator('option')).toHaveCount(2);
   const targetOption = await existingSelect
     .locator('option', { hasText: uniqueToken })
     .getAttribute('value');
@@ -288,7 +291,9 @@ test('analyst bulk-ingests SIEM findings, filters finding lake on case page, lin
   await existingSelect.selectOption(targetOption!);
   await page.getByRole('button', { name: 'Link', exact: true }).click();
   await expect(page.getByText('Finding linked to case.')).toBeVisible();
-  await expect(page.getByText(uniqueToken)).toBeVisible();
+  await expect(
+    page.getByText(`${uniqueToken} OpenSSH 9.6p1 SIGALRM pre-auth drop detected.`)
+  ).toBeVisible();
 
   // Open AI investigation query approval modal and verify deterministic query preview
   await page.getByRole('button', { name: 'Run investigation' }).click();

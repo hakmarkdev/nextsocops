@@ -137,5 +137,5 @@ Every phase and sub-bullet below maps to **one atomic Conventional Commit**. Che
   - Extract pure telemetry/ingest/UTC helpers into `web/src/lib/telemetry-utils.ts` with Vitest coverage and expand `web/tests/handoff.spec.ts` to 5 accessible E2E flows.
 - [x] `docs(readme): polish root README with plain-English overview, hybrid architecture, quick start, and test guide`
   - Rewrite root `README.md` with clear problem overview, hybrid architecture, zero-API-key Quick Start, local demo accounts, offline SLM setup, Milestone 1 benchmark summary, test commands, and repository layout.
-- [ ] `chore(verify): complete Phase 7 final test coverage and end-to-end verification`
-  - Run complete offline/mock suites and live-stack PostgreSQL + ClickHouse + Playwright verification with clean repository state.
+- [x] `fix(web): untrack case refresh in route effect to preserve finding search and pass all 5 live E2E tests`
+  - Untracked `refreshCase()` in `web/src/routes/cases/[id]/+page.svelte` so ClickHouse keyword/CVE finding searches persist cleanly, fixed E2E navigation/strict assertions in `web/tests/handoff.spec.ts`, and verified all offline suites + live PostgreSQL 16 (`79/79`), ClickHouse 25.3, Python (`24/24`), Eval (`30/30`), Vitest (`28/28`), and Playwright (`5/5`) tests pass with clean working tree.
