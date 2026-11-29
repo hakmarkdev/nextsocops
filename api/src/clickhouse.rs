@@ -312,6 +312,67 @@ impl ClickHouseClient {
         }
         Ok(out)
     }
+
+    pub async fn query_findings(
+        &self,
+        team_id: Uuid,
+        q: Option<&str>,
+        cve_id: Option<&str>,
+        source_label: Option<&str>,
+        cursor: Option<(DateTime<Utc>, Uuid)>,
+        limit: i64,
+    ) -> Result<Vec<ChFindingRow>, ClickHouseError> {
+        let mut sql = String::from(
+            "SELECT team_id, id, source_label, observed_at, summary, source_reference, cve_id, created_by, created_at \
+             FROM findings FINAL \
+             WHERE team_id = {team_id: UUID}",
+        );
+        let team_id_str = team_id.to_string();
+        let mut params: Vec<(&str, String)> = vec![("team_id", team_id_str)];
+
+        if let Some(q_val) = q {
+            sql.push_str(" AND positionCaseInsensitive(summary, {q: String}) > 0");
+            params.push(("q", q_val.to_string()));
+        }
+        if let Some(cve_val) = cve_id {
+            sql.push_str(" AND cve_id = {cve_id: String}");
+            params.push(("cve_id", cve_val.to_string()));
+        }
+        if let Some(label_val) = source_label {
+            sql.push_str(" AND source_label = {source_label: String}");
+            params.push(("source_label", label_val.to_string()));
+        }
+        if let Some((cursor_ts, cursor_id)) = cursor {
+            sql.push_str(
+                " AND (observed_at, id) < (toDateTime64({cursor_ts: String}, 6, 'UTC'), {cursor_id: UUID})",
+            );
+            params.push(("cursor_ts", format_ch_datetime64(cursor_ts)));
+            params.push(("cursor_id", cursor_id.to_string()));
+        }
+
+        sql.push_str(" ORDER BY observed_at DESC, id DESC LIMIT {limit: UInt64} FORMAT JSONEachRow");
+        params.push(("limit", limit.max(1).to_string()));
+
+        let param_refs: Vec<(&str, &str)> = params.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        self.query_json_each_row(&sql, &param_refs).await
+    }
+
+    pub async fn fetch_finding_by_id(
+        &self,
+        team_id: Uuid,
+        finding_id: Uuid,
+    ) -> Result<Option<ChFindingRow>, ClickHouseError> {
+        let team_str = team_id.to_string();
+        let id_str = finding_id.to_string();
+        let sql = "SELECT team_id, id, source_label, observed_at, summary, source_reference, cve_id, created_by, created_at \
+                   FROM findings FINAL \
+                   WHERE team_id = {team_id: UUID} AND id = {finding_id: UUID} \
+                   LIMIT 1 FORMAT JSONEachRow";
+        let mut rows: Vec<ChFindingRow> = self
+            .query_json_each_row(sql, &[("team_id", &team_str), ("finding_id", &id_str)])
+            .await?;
+        Ok(rows.pop())
+    }
 }
 
 pub fn validate_allowed_table(table: &str) -> Result<(), ClickHouseError> {

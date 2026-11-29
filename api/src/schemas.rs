@@ -15,6 +15,8 @@ pub const MAX_SOURCE_REF_CHARS: usize = 500;
 pub const MAX_TEXT_FIELD_CHARS: usize = 2000;
 pub const MAX_CITATIONS: usize = 20;
 pub const MAX_OPEN_QUESTIONS: usize = 20;
+pub const MAX_BULK_INGEST_ITEMS: usize = 1000;
+pub const MAX_FINDINGS_SEARCH_Q_CHARS: usize = 200;
 
 fn cve_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -140,6 +142,26 @@ impl CreateFindingRequest {
             source_reference,
             cve_id,
         })
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BulkIngestFindingsRequest {
+    pub items: Vec<CreateFindingRequest>,
+}
+
+impl BulkIngestFindingsRequest {
+    pub fn validate(&self) -> Result<Vec<ValidatedFindingInput>, ApiError> {
+        if self.items.is_empty() || self.items.len() > MAX_BULK_INGEST_ITEMS {
+            return Err(ApiError::Unprocessable(format!(
+                "items must contain 1..={MAX_BULK_INGEST_ITEMS} findings"
+            )));
+        }
+        let mut out = Vec::with_capacity(self.items.len());
+        for item in &self.items {
+            out.push(item.validate()?);
+        }
+        Ok(out)
     }
 }
 

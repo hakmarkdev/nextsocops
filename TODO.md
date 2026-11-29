@@ -118,7 +118,7 @@ Every phase and sub-bullet below maps to **one atomic Conventional Commit**. Che
   - Add `ClickHouseClient`, config settings/validation/redaction, startup `ensure_schema`, concurrent `/readyz` ping, and unit/mock-HTTP tests.
 - [x] `feat(outbox): add 0003_clickhouse_outbox.sql migration and background batch relay`
   - Add transactional outbox migration, `FOR UPDATE SKIP LOCKED` visibility-timeout relay, enqueue hooks across cases/handoffs/seed/worker, and unit/mock-HTTP tests.
-- [ ] `feat(findings): add ClickHouse bulk finding ingest, filtered search, and on-demand case promotion`
+- [x] `feat(findings): add ClickHouse bulk finding ingest, filtered search, and on-demand case promotion`
   - Add `POST /api/findings/ingest` (`1..=1000`), filtered `GET /api/findings` with Postgres fallback, on-demand CH->PG promotion on case link, and integration tests.
 - [ ] `feat(analytics): add SOC KPI analytics endpoint powered by ClickHouse with Postgres fallback`
   - Add `GET /api/analytics/summary` computing team-scoped findings, handoff p50/p95 ack, and investigation/KEV metrics with Postgres fallback and tests.
