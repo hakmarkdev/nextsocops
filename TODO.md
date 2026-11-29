@@ -44,7 +44,7 @@ Every phase and sub-bullet below maps to **one atomic Conventional Commit**. Che
 
 - [x] `feat(db): add 0001_workflow.sql migration for teams, cases, findings, handoffs, and events`
   - Create `api/migrations/0001_workflow.sql` with `teams`, `members`, `sessions`, `cases`, `findings`, `case_findings`, `handoff_revisions`, and `case_events`, enforcing `UNIQUE (team_id, id)` composite foreign keys, 2,000-char text caps, enum checks, and `^CVE-\d{4}-\d{4,}$` format check.
-- [ ] `feat(api): add domain models and validated request/response schemas`
+- [x] `feat(api): add domain models and validated request/response schemas`
   - Implement `api/src/models.rs` and `api/src/schemas.rs` for cases, findings, handoff payloads (`confidence_level`, `1–20` distinct citations, `0–20` open questions), cursor pagination tokens, and structured error responses (`401`/`403`/`404`/`409`/`422`/`429`).
 - [ ] `feat(cases): implement case intake, queue pagination, assignment, and finding link endpoints`
   - Implement `api/src/cases.rs`: `GET/POST /api/cases`, `GET/PATCH /api/cases/{id}`, `PATCH /api/cases/{id}/assignee` (with `expected_assignee_id`), `POST/GET /api/findings`, `PUT/DELETE /api/cases/{id}/findings/{finding_id}` with `(updated_at DESC, id DESC)` cursor pagination and `SELECT ... FOR UPDATE` serialization.
