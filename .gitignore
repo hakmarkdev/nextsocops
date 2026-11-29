@@ -18,6 +18,9 @@ my-model/
 my-model-*/
 my-model-merged/
 llama.cpp-src/
+
+# Demo
+!demo.mp4
 *.mp4
 
 # Nested hackathon workspace repo (tracked separately)
