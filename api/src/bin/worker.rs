@@ -1,7 +1,7 @@
-use nextsocops_api::advisories::KevCache;
 use nextsocops_api::config::Config;
-use nextsocops_api::db;
-use nextsocops_api::providers::worker_engine::{
+use nextsocops_api::providers::advisories::KevCache;
+use nextsocops_api::storage::postgres as db;
+use nextsocops_api::worker::{
     build_worker_http_client, run_worker_loop, WorkerEndpoints,
 };
 use std::sync::Arc;

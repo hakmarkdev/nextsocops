@@ -1,6 +1,6 @@
 use crate::auth::AuthUser;
-use crate::clickhouse::{deserialize_u64_flexible, ClickHouseClient, ClickHouseError};
-use crate::models::ApiError;
+use crate::error::ApiError;
+use crate::storage::clickhouse::{deserialize_u64_flexible, ClickHouseClient, ClickHouseError};
 use crate::AppState;
 use axum::extract::State;
 use axum::routing::get;

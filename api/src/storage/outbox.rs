@@ -1,4 +1,5 @@
-use crate::clickhouse::{
+use crate::error::sanitize_sqlx_error;
+use crate::storage::clickhouse::{
     ChCaseEventRow, ChFindingRow, ChInvestigationMetricRow, ChSourceRow, ClickHouseClient,
     ClickHouseError,
 };
@@ -203,7 +204,7 @@ pub async fn flush_outbox_batch(
     let mut tx = pool
         .begin()
         .await
-        .map_err(|e| format!("outbox_begin:{}", crate::models::sanitize_sqlx_error(&e).0))?;
+        .map_err(|e| format!("outbox_begin:{}", sanitize_sqlx_error(&e).0))?;
 
     let rows = sqlx::query(
         r#"
@@ -226,11 +227,11 @@ pub async fn flush_outbox_batch(
     .bind(VISIBILITY_TIMEOUT_SECS as f64)
     .fetch_all(&mut *tx)
     .await
-    .map_err(|e| format!("outbox_claim:{}", crate::models::sanitize_sqlx_error(&e).0))?;
+    .map_err(|e| format!("outbox_claim:{}", sanitize_sqlx_error(&e).0))?;
 
     tx.commit()
         .await
-        .map_err(|e| format!("outbox_claim_commit:{}", crate::models::sanitize_sqlx_error(&e).0))?;
+        .map_err(|e| format!("outbox_claim_commit:{}", sanitize_sqlx_error(&e).0))?;
 
     if rows.is_empty() {
         return Ok(0);
@@ -241,16 +242,16 @@ pub async fn flush_outbox_batch(
     for r in rows {
         let seq: i64 = r
             .try_get("seq")
-            .map_err(|e| format!("outbox_decode:{}", crate::models::sanitize_sqlx_error(&e).0))?;
+            .map_err(|e| format!("outbox_decode:{}", sanitize_sqlx_error(&e).0))?;
         let topic_str: String = r
             .try_get("topic")
-            .map_err(|e| format!("outbox_decode:{}", crate::models::sanitize_sqlx_error(&e).0))?;
+            .map_err(|e| format!("outbox_decode:{}", sanitize_sqlx_error(&e).0))?;
         let payload: Value = r
             .try_get("payload")
-            .map_err(|e| format!("outbox_decode:{}", crate::models::sanitize_sqlx_error(&e).0))?;
+            .map_err(|e| format!("outbox_decode:{}", sanitize_sqlx_error(&e).0))?;
         let attempts: i32 = r
             .try_get("attempts")
-            .map_err(|e| format!("outbox_decode:{}", crate::models::sanitize_sqlx_error(&e).0))?;
+            .map_err(|e| format!("outbox_decode:{}", sanitize_sqlx_error(&e).0))?;
 
         match OutboxTopic::parse(&topic_str) {
             Some(topic) => claimed.push(ClaimedOutboxRow {
@@ -375,7 +376,7 @@ where
                     .execute(pool)
                     .await
                     .map_err(|e| {
-                        format!("outbox_delete:{}", crate::models::sanitize_sqlx_error(&e).0)
+                        format!("outbox_delete:{}", sanitize_sqlx_error(&e).0)
                     })?;
             }
             Ok(valid_seqs.len())

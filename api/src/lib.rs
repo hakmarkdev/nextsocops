@@ -1,16 +1,12 @@
-pub mod advisories;
-pub mod analytics;
 pub mod auth;
-pub mod cases;
-pub mod clickhouse;
 pub mod config;
-pub mod db;
-pub mod handoffs;
-pub mod investigations;
-pub mod models;
-pub mod outbox;
+pub mod domain;
+pub mod error;
+pub mod extractors;
 pub mod providers;
-pub mod schemas;
+pub mod routes;
+pub mod storage;
+pub mod worker;
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -29,14 +25,14 @@ pub struct AppState {
     pub db: PgPool,
     pub http: reqwest::Client,
     pub oidc: auth::OidcCache,
-    pub clickhouse: Option<clickhouse::ClickHouseClient>,
+    pub clickhouse: Option<storage::clickhouse::ClickHouseClient>,
 }
 
 impl AppState {
     pub fn new(config: Config, db: PgPool) -> Self {
         let clickhouse = if config.enable_clickhouse {
             Some(
-                clickhouse::ClickHouseClient::from_config(&config)
+                storage::clickhouse::ClickHouseClient::from_config(&config)
                     .expect("valid ClickHouse configuration"),
             )
         } else {
@@ -48,7 +44,7 @@ impl AppState {
     pub fn with_clickhouse(
         config: Config,
         db: PgPool,
-        clickhouse: Option<clickhouse::ClickHouseClient>,
+        clickhouse: Option<storage::clickhouse::ClickHouseClient>,
     ) -> Self {
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(15))
@@ -86,11 +82,7 @@ pub fn build_router(state: AppState) -> Router {
     let router = Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
-        .merge(auth::router())
-        .merge(analytics::router())
-        .merge(cases::router())
-        .merge(handoffs::router())
-        .merge(investigations::router())
+        .merge(routes::api_router())
         .route("/api", any(api_not_found))
         .route("/api/", any(api_not_found))
         .route("/api/{*rest}", any(api_not_found))
@@ -116,7 +108,7 @@ async fn healthz() -> (StatusCode, Json<Value>) {
 
 async fn readyz(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
     evaluate_ready(
-        db::check_ready(&state.db),
+        storage::postgres::check_ready(&state.db),
         state.clickhouse.as_ref(),
     )
     .await
@@ -124,7 +116,7 @@ async fn readyz(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
 
 async fn evaluate_ready<F>(
     pg_fut: F,
-    ch: Option<&clickhouse::ClickHouseClient>,
+    ch: Option<&storage::clickhouse::ClickHouseClient>,
 ) -> (StatusCode, Json<Value>)
 where
     F: std::future::Future<Output = Result<(), sqlx::Error>>,
@@ -137,7 +129,7 @@ where
     });
 
     if let Err(ref err) = pg_res {
-        let (kind, sqlstate) = models::sanitize_sqlx_error(err);
+        let (kind, sqlstate) = error::sanitize_sqlx_error(err);
         tracing::warn!(error_kind = kind, sqlstate = ?sqlstate, "postgres readiness check failed");
     }
     if let Err(ref err) = ch_res {
@@ -190,7 +182,11 @@ mod tests {
 
         let tmp_dir = PathBuf::from(format!("/tmp/nextsocops-spa-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&tmp_dir).unwrap();
-        std::fs::write(tmp_dir.join("index.html"), "<!doctype html><title>SPA</title>").unwrap();
+        std::fs::write(
+            tmp_dir.join("index.html"),
+            "<!doctype html><title>SPA</title>",
+        )
+        .unwrap();
 
         let cfg = Config {
             app_origin: "http://localhost:3000".into(),
@@ -225,7 +221,13 @@ mod tests {
         for path in ["/api", "/api/", "/api/does-not-exist"] {
             let resp = app
                 .clone()
-                .oneshot(Request::builder().method(Method::GET).uri(path).body(Body::empty()).unwrap())
+                .oneshot(
+                    Request::builder()
+                        .method(Method::GET)
+                        .uri(path)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
                 .await
                 .unwrap();
             assert_eq!(resp.status(), StatusCode::NOT_FOUND, "path={path}");
@@ -248,7 +250,13 @@ mod tests {
             .unwrap();
         assert_eq!(spa_get.status(), StatusCode::OK);
         let html = String::from_utf8(
-            spa_get.into_body().collect().await.unwrap().to_bytes().to_vec(),
+            spa_get
+                .into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .to_vec(),
         )
         .unwrap();
         assert!(html.contains("<title>SPA</title>"));
@@ -299,7 +307,7 @@ mod tests {
             let _ = axum::serve(listener, ch_app).await;
         });
 
-        let ch = clickhouse::ClickHouseClient::new(
+        let ch = storage::clickhouse::ClickHouseClient::new(
             &format!("http://{addr}"),
             "nextsocops",
             "nextsocops",

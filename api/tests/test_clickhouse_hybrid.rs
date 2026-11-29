@@ -9,13 +9,14 @@ use common::{
     create_member_in_team, create_team_and_member, maybe_test_pool, send_json, send_request_raw,
     test_config, TEST_ORIGIN,
 };
-use nextsocops_api::analytics::AnalyticsSummaryResponse;
-use nextsocops_api::cases::{
+use nextsocops_api::domain::{
+    BulkIngestFindingsRequest, FindingView, MAX_BULK_INGEST_ITEMS,
+};
+use nextsocops_api::routes::analytics::AnalyticsSummaryResponse;
+use nextsocops_api::routes::findings::{
     ch_finding_to_view, escape_like_pattern, BulkIngestFindingsResponse,
 };
-use nextsocops_api::clickhouse::{ChFindingRow, ClickHouseClient, ClickHouseError};
-use nextsocops_api::models::FindingView;
-use nextsocops_api::schemas::{BulkIngestFindingsRequest, MAX_BULK_INGEST_ITEMS};
+use nextsocops_api::storage::clickhouse::{ChFindingRow, ClickHouseClient, ClickHouseError};
 use nextsocops_api::{build_router, AppState};
 use serde_json::{json, Value};
 use sqlx::postgres::PgPoolOptions;

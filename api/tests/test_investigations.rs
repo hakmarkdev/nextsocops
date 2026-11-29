@@ -12,7 +12,7 @@ use common::{
     test_config, TEST_ORIGIN,
 };
 use http_body_util::BodyExt;
-use nextsocops_api::advisories::{
+use nextsocops_api::providers::advisories::{
     classify_advisory_url, is_allowed_advisory_url, is_confirming_cisa_kev_source, KevCache,
     KevStatus,
 };
@@ -23,7 +23,7 @@ use nextsocops_api::providers::gemini::{
 };
 use nextsocops_api::providers::sanitize_finding_summary;
 use nextsocops_api::providers::tavily::{search_advisories_with_url, RetrievedSource};
-use nextsocops_api::providers::worker_engine::{
+use nextsocops_api::worker::{
     assemble_bundle_text, build_structured_enrichment, build_worker_http_client, claim_next_job,
     execute_job_with_endpoints, persist_sources_and_enrichment, reconcile_expired_leases,
     LoadedFinding, WorkerEndpoints,

@@ -1,13 +1,13 @@
 use crate::auth::{AnalystCsrfUser, AuthUser, CsrfAuthUser};
-use crate::cases::clamp_limit;
-use crate::models::{
-    compute_handoff_state, AcknowledgmentResponse, ApiError, ApiJson, ApiPath, ApiQuery,
-    FindingView, HandoffCitationView, HandoffRevisionView,
+use crate::domain::{
+    canonical_handoff_digest, compute_handoff_state, AcknowledgmentResponse, CitationInput,
+    FindingView, HandoffCitationView, HandoffRevisionView, PublishHandoffRequest,
+    StoredHandoffPayload,
 };
-use crate::outbox::insert_case_event_with_outbox_tx;
-use crate::schemas::{
-    canonical_handoff_digest, CitationInput, PublishHandoffRequest, StoredHandoffPayload,
-};
+use crate::error::ApiError;
+use crate::extractors::{ApiJson, ApiPath, ApiQuery};
+use crate::routes::clamp_limit;
+use crate::storage::outbox::insert_case_event_with_outbox_tx;
 use crate::AppState;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -519,7 +519,7 @@ async fn publish_handoff(
     .await?;
 
     tx.commit().await?;
-    crate::outbox::try_flush_outbox_now(&state.db, state.clickhouse.as_ref()).await;
+    crate::storage::outbox::try_flush_outbox_now(&state.db, state.clickhouse.as_ref()).await;
     Ok((StatusCode::CREATED, Json(view)))
 }
 
@@ -626,7 +626,8 @@ async fn acknowledge_handoff(
             .await?;
 
             tx.commit().await?;
-            crate::outbox::try_flush_outbox_now(&state.db, state.clickhouse.as_ref()).await;
+            crate::storage::outbox::try_flush_outbox_now(&state.db, state.clickhouse.as_ref())
+                .await;
             Ok(Json(AcknowledgmentResponse {
                 case_id,
                 revision,

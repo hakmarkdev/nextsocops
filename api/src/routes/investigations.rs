@@ -1,6 +1,7 @@
 use crate::auth::{AnalystCsrfUser, AuthUser};
-use crate::models::{ApiError, ApiJson, ApiPath};
-use crate::schemas::is_valid_cve_id;
+use crate::domain::is_valid_cve_id;
+use crate::error::ApiError;
+use crate::extractors::{ApiJson, ApiPath};
 use crate::AppState;
 use axum::extract::State;
 use axum::http::StatusCode;

@@ -1,12 +1,12 @@
 use chrono::{Duration, Utc};
 use clap::Parser;
-use nextsocops_api::clickhouse::{ChFindingRow, ClickHouseClient};
 use nextsocops_api::config::ClickHouseSettings;
-use nextsocops_api::db;
-use nextsocops_api::outbox::{
+use nextsocops_api::storage::clickhouse::{ChFindingRow, ClickHouseClient};
+use nextsocops_api::storage::outbox::{
     enqueue_outbox_tx, finding_outbox_payload, flush_outbox_batch,
     insert_case_event_with_outbox_tx, OutboxTopic,
 };
+use nextsocops_api::storage::postgres as db;
 use serde_json::json;
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -406,7 +406,7 @@ async fn resolve_analysts(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nextsocops_api::schemas::{is_valid_cve_id, MAX_TEXT_FIELD_CHARS, MAX_TITLE_CHARS};
+    use nextsocops_api::domain::{is_valid_cve_id, MAX_TEXT_FIELD_CHARS, MAX_TITLE_CHARS};
     use std::collections::HashSet;
 
     #[test]

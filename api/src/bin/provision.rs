@@ -1,7 +1,7 @@
 use clap::{Parser, Subcommand, ValueEnum};
-use nextsocops_api::clickhouse::ClickHouseClient;
 use nextsocops_api::config::ClickHouseSettings;
-use nextsocops_api::db;
+use nextsocops_api::storage::clickhouse::ClickHouseClient;
+use nextsocops_api::storage::postgres as db;
 use sqlx::PgPool;
 use uuid::Uuid;
 

@@ -13,7 +13,8 @@ use nextsocops_api::auth::{
     hash_token, pkce_s256_challenge, random_urlsafe_token, SESSION_COOKIE_NAME,
 };
 use nextsocops_api::config::Config;
-use nextsocops_api::{build_router, db, AppState};
+use nextsocops_api::storage::postgres as db;
+use nextsocops_api::{build_router, AppState};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::PgPool;

@@ -1,5 +1,6 @@
 use nextsocops_api::config::Config;
-use nextsocops_api::{build_router, db, AppState};
+use nextsocops_api::storage::{outbox, postgres};
+use nextsocops_api::{auth, build_router, AppState};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
@@ -18,18 +19,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::from_env()?;
     tracing::info!(?config, "starting nextsocops-api");
 
-    let pool = db::connect_pool(&config.database_url).await?;
-    db::run_migrations(&pool).await?;
+    let pool = postgres::connect_pool(&config.database_url).await?;
+    postgres::run_migrations(&pool).await?;
     tracing::info!("database migrations applied");
 
     // Periodically prune expired sessions in the background
     let prune_pool = pool.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(900));
-        interval.tick().await; // skip immediate first tick or run after 15m
+        interval.tick().await;
         loop {
             interval.tick().await;
-            nextsocops_api::auth::prune_expired_sessions(&prune_pool).await;
+            auth::prune_expired_sessions(&prune_pool).await;
         }
     });
 
@@ -39,10 +40,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(ref ch) = state.clickhouse {
         ch.ensure_schema().await?;
         tracing::info!(database = %ch.database(), "clickhouse schema ensured");
-        tokio::spawn(nextsocops_api::outbox::run_outbox_relay_loop(
-            relay_pool,
-            ch.clone(),
-        ));
+        tokio::spawn(outbox::run_outbox_relay_loop(relay_pool, ch.clone()));
     }
     let app = build_router(state);
 

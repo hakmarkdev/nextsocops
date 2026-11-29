@@ -1,4 +1,4 @@
-use crate::advisories::{
+use crate::providers::advisories::{
     classify_advisory_url, is_allowed_advisory_url, ALLOWED_ADVISORY_DOMAINS,
 };
 use chrono::{DateTime, Utc};
