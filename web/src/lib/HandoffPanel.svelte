@@ -71,6 +71,8 @@
   let handoffSeq = 0;
   let handoffAbortController: AbortController | null = null;
   let historyMoreAbortController: AbortController | null = null;
+  let activeLoadPromise: Promise<void> | null = null;
+  let lastLoadedKey = '';
   let lastImportedId = 0;
 
   function mergeHistoryRevisions(
@@ -123,39 +125,51 @@
     const controller = new AbortController();
     handoffAbortController = controller;
     const seq = ++handoffSeq;
+    lastLoadedKey = `${caseDetail.id}:${caseDetail.updated_at}`;
 
     loading = true;
     loadingMoreHistory = false;
     if (!preserveError) {
       error = null;
     }
-    try {
-      const [cur, hist] = await Promise.all([
-        getCurrentHandoff(caseDetail.id, { signal: controller.signal }),
-        getHandoffHistory(caseDetail.id, undefined, { signal: controller.signal })
-      ]);
-      if (seq !== handoffSeq) return;
-      currentHandoff = cur;
-      history = mergeHistoryRevisions([], hist.items);
-      nextBeforeRevision = hist.next_before_revision;
-    } catch (err) {
-      if (isAbortError(err) || seq !== handoffSeq) return;
-      if (!preserveError) {
-        error = err instanceof ApiClientError ? err.message : 'Failed to load handoff';
+
+    const run = (async () => {
+      try {
+        const [cur, hist] = await Promise.all([
+          getCurrentHandoff(caseDetail.id, { signal: controller.signal }),
+          getHandoffHistory(caseDetail.id, undefined, { signal: controller.signal })
+        ]);
+        if (seq !== handoffSeq) return;
+        currentHandoff = cur;
+        history = mergeHistoryRevisions([], hist.items);
+        nextBeforeRevision = hist.next_before_revision;
+      } catch (err) {
+        if (isAbortError(err) || seq !== handoffSeq) return;
+        if (!preserveError) {
+          error = err instanceof ApiClientError ? err.message : 'Failed to load handoff';
+        }
+      } finally {
+        if (seq === handoffSeq) {
+          loading = false;
+          activeLoadPromise = null;
+        }
       }
-    } finally {
-      if (seq === handoffSeq) {
-        loading = false;
-      }
-    }
+    })();
+
+    activeLoadPromise = run;
+    await run;
   }
 
   $effect(() => {
     const _id = caseDetail.id;
     const _updated = caseDetail.updated_at;
-    if (_id && _updated) {
+    const key = `${_id}:${_updated}`;
+    if (_id && _updated && key !== lastLoadedKey) {
       void loadHandoffData(false);
     }
+  });
+
+  $effect(() => {
     return () => {
       handoffAbortController?.abort();
       historyMoreAbortController?.abort();
@@ -226,11 +240,11 @@
   }
 
   async function refreshAfterMutation() {
-    const prevUpdatedAt = caseDetail.updated_at;
     await onMutated();
-    // onMutated triggers $effect via caseDetail.updated_at when the timestamp advances;
-    // only explicitly reload if the timestamp was unchanged (e.g., identical replay).
-    if (caseDetail.updated_at === prevUpdatedAt) {
+    const key = `${caseDetail.id}:${caseDetail.updated_at}`;
+    if (key === lastLoadedKey && activeLoadPromise) {
+      await activeLoadPromise;
+    } else {
       await loadHandoffData(false);
     }
   }
@@ -279,11 +293,11 @@
       if (err instanceof ApiClientError && err.status === 409) {
         // Preserve the analyst's draft and mint a fresh request_id UUID before retry
         draft = recoverDraftOnConflict(draft);
+        await refreshAfterMutation();
         conflictNotice =
           'Case state changed while you were editing (conflict: ' +
           err.code +
           '). Your draft was preserved and reloaded with the latest case state — review and resubmit.';
-        await refreshAfterMutation();
       } else {
         error = err instanceof ApiClientError ? err.message : 'Failed to publish handoff';
       }
@@ -708,7 +722,7 @@
         </button>
         <button
           type="submit"
-          disabled={submitting || !caseDetail.current_assignee_id || detachedCitationIds.length > 0}
+          disabled={submitting || loading || !caseDetail.current_assignee_id || detachedCitationIds.length > 0}
           class="rounded-md bg-emerald-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
         >
           {submitting ? 'Publishing…' : 'Publish handoff'}

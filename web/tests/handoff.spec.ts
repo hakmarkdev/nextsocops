@@ -156,7 +156,8 @@ test('409 stale-revision conflict preserves analyst draft and allows resubmissio
       pageA.getByRole('alert').filter({ hasText: /Your draft was preserved/i })
     ).toBeVisible();
     await expect(pageA.getByLabel('Assessment')).toHaveValue(preservedAssessment);
-    await expect(pageA.getByText('Revision 1')).toBeVisible();
+    await expect(pageA.getByText('Revision 1', { exact: true })).toBeVisible();
+    await expect(pageA.getByRole('heading', { name: /Draft Revision 2/i })).toBeVisible();
 
     // Resubmit recovered draft with fresh request_id and latest expected_revision = 1
     await pageA.getByRole('button', { name: 'Publish handoff' }).last().click();
