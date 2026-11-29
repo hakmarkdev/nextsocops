@@ -80,7 +80,7 @@ Every phase and sub-bullet below maps to **one atomic Conventional Commit**. Che
   - Create `api/migrations/0002_investigations.sql` with `investigation_runs` (`lease_token`, `lease_expires_at`, `enrichment`, `draft`, `review_recommendation`, `critique`, `stage_outcomes`, `failure_reason`, unique `(case_id, request_id)`) and `investigation_sources` (`https://` URL check).
 - [x] `feat(investigations): implement investigation submission, queue caps, and status API`
   - Implement `api/src/investigations.rs`: `POST /api/cases/{id}/investigations` (`202` with replay idempotency and server-side query preview verification), `GET /api/cases/{id}/investigations/{run_id}`, team lock enforcing max 2 `running` + 10 `queued` (`429`), and PostgreSQL `LISTEN/NOTIFY`.
-- [ ] `feat(worker): implement lease-based investigation worker, stage budgets, and privacy filter`
+- [x] `feat(worker): implement lease-based investigation worker, stage budgets, and privacy filter`
   - Implement `api/src/bin/worker.rs` with `FOR UPDATE SKIP LOCKED` claiming, 75s lease + expiry reconciler (`failure_reason = 'lease_expired'`), 60s total budget (`Tavily 10s`, `SLM 20s`, `Decision 1 10s`, `Neon 20s`), and deterministic privacy redaction (RFC1918 IPs, internal hostnames, emails, credentials, private URLs).
 - [x] `feat(providers): add Tavily advisory search and pinned CISA KEV catalog cache`
   - Implement `api/src/providers/tavily.rs` and `api/src/advisories.rs`: up to 3 concurrent `tokio::join!` queries (`max_results=5`, `include_answer=false`), allowlisted advisory domains + `https://` validation, bounded untrusted excerpts, and pinned 30-minute TTL CISA KEV JSON feed cache (`listed` / `not_listed_as_of_check` / `unverified`).
