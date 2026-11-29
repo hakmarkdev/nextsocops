@@ -10,7 +10,7 @@
     type CaseDetailResponse,
     type HandoffRevisionView,
     type SessionInfo
-  } from '$lib/api';
+  } from '#lib/api.ts';
   import {
     createEmptyDraft,
     handoffStateClasses,
@@ -20,7 +20,7 @@
     recoverDraftOnConflict,
     validateDraftForPublish,
     type HandoffDraft
-  } from '$lib/handoff-utils';
+  } from '#lib/handoff-utils.ts';
 
   let {
     caseDetail,

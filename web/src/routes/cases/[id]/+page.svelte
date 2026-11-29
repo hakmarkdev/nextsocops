@@ -16,21 +16,21 @@
     type FindingView,
     type InvestigationRunView,
     type SessionInfo
-  } from '$lib/api';
+  } from '#lib/api.ts';
   import {
     buildHandoffDraftFromInvestigation,
     isValidCveId,
     MAX_TEXT_LENGTH,
     priorityClasses,
     type HandoffDraft
-  } from '$lib/handoff-utils';
+  } from '#lib/handoff-utils.ts';
   import {
     formatUtcDateTimeLocal,
     isValidUuid,
     parseUtcDateTimeLocal
-  } from '$lib/telemetry-utils';
-  import HandoffPanel from '$lib/HandoffPanel.svelte';
-  import InvestigationPanel from '$lib/InvestigationPanel.svelte';
+  } from '#lib/telemetry-utils.ts';
+  import HandoffPanel from '#lib/HandoffPanel.svelte';
+  import InvestigationPanel from '#lib/InvestigationPanel.svelte';
 
   const sessionCtx = getContext<{ current: SessionInfo | null; loading: boolean }>('session');
 

@@ -1,7 +1,8 @@
+/// <reference types="vitest/config" />
+import adapter from '@sveltejs/adapter-static';
 import { sveltekit } from '@sveltejs/kit/vite';
 import tailwindcss from '@tailwindcss/vite';
-import { loadEnv } from 'vite';
-import { defineConfig } from 'vitest/config';
+import { defineConfig, loadEnv } from 'vite';
 
 // In `npm run dev`, the browser origin is http://localhost:5173 while the Rust API defaults
 // to APP_ORIGIN=http://localhost:3000. Either run the API with APP_ORIGIN=http://localhost:5173
@@ -14,7 +15,18 @@ export default defineConfig(({ mode }) => {
   const target = env.DEV_API_TARGET || 'http://127.0.0.1:3000';
 
   return {
-    plugins: [tailwindcss(), sveltekit()],
+    plugins: [
+      tailwindcss(),
+      sveltekit({
+        adapter: adapter({
+          pages: 'build',
+          assets: 'build',
+          fallback: 'index.html',
+          precompress: false,
+          strict: false
+        })
+      })
+    ],
     server: {
       port: 5173,
       proxy: {

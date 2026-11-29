@@ -12,12 +12,12 @@
     type CaseListItem,
     type Priority,
     type SessionInfo
-  } from '$lib/api';
+  } from '#lib/api.ts';
   import {
     handoffStateClasses,
     handoffStateLabel,
     priorityClasses
-  } from '$lib/handoff-utils';
+  } from '#lib/handoff-utils.ts';
   import {
     buildSampleIngestJson,
     formatAckSeconds,
@@ -25,7 +25,7 @@
     storageModeClasses,
     storageModeLabel,
     validateIngestBatch
-  } from '$lib/telemetry-utils';
+  } from '#lib/telemetry-utils.ts';
 
   const sessionCtx = getContext<{ current: SessionInfo | null; loading: boolean }>('session');
 

@@ -2,7 +2,7 @@
   import '../styles.css';
   import { goto } from '$app/navigation';
   import { onMount, setContext, type Snippet } from 'svelte';
-  import { fetchSession, logout, setUnauthorizedHandler, type SessionInfo } from '$lib/api';
+  import { fetchSession, logout, setUnauthorizedHandler, type SessionInfo } from '#lib/api.ts';
 
   let { children }: { children: Snippet } = $props();
 

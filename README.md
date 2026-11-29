@@ -50,7 +50,7 @@ Preview the project guide with `python3 -m http.server --directory pages 8000` a
 ## Repository structure
 
 - `api/src/`: Rust/Axum API and worker split into `auth/`, `domain/`, `storage/`, `routes/`, `providers/`, and `worker/`, alongside `error.rs`, `extractors.rs`, and `shutdown.rs`
-- `web/`: SvelteKit 2 + TypeScript + Tailwind console and Playwright E2E suite
+- `web/`: SvelteKit 3 + TypeScript + Tailwind console and Playwright E2E suite
 - `infra/`: Keycloak realm configuration and ClickHouse OSS schema and memory limits
 - `eval/` & `distillabs-slm-nextsocops-m1/`: product routing harness and fine-tuned Qwen3.5-4B model guide
 - `docs/` & `pages/`: architecture/operations guides and GitHub Pages site

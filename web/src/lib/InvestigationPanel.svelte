@@ -14,7 +14,7 @@
     type CaseDetailResponse,
     type InvestigationRunView,
     type SessionInfo
-  } from '$lib/api';
+  } from '#lib/api.ts';
 
   const MAX_INVESTIGATION_FINDINGS = 20;
 
