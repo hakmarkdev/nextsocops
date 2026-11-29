@@ -361,21 +361,94 @@ export async function updateAssignee(
   });
 }
 
+export interface ListFindingsParams {
+  q?: string;
+  cve_id?: string;
+  source_label?: string;
+  cursor?: string;
+  limit?: number;
+}
+
+export interface IngestFindingInput {
+  source_label: string;
+  observed_at: string;
+  summary: string;
+  source_reference?: string | null;
+  cve_id?: string | null;
+}
+
+export interface IngestFindingsResponse {
+  ingested: number;
+  storage: 'clickhouse' | 'postgres';
+  ids: string[];
+}
+
+export type AnalyticsStorageMode = 'hybrid_clickhouse' | 'postgres_only' | 'postgres_fallback';
+
+export interface TopCveCount {
+  cve_id: string;
+  count: number;
+}
+
+export interface AnalyticsSummaryResponse {
+  storage_mode: AnalyticsStorageMode;
+  findings_total: number;
+  findings_last_24h: number;
+  top_cves: TopCveCount[];
+  handoffs_acknowledged: number;
+  p50_handoff_ack_seconds: number | null;
+  p95_handoff_ack_seconds: number | null;
+  investigations_total: number;
+  investigations_kev_listed: number;
+  p50_investigation_ms: number | null;
+}
+
 export async function listFindings(
   opts?: typeof fetch | RequestOptions
+): Promise<FindingView[]>;
+export async function listFindings(
+  params?: ListFindingsParams,
+  opts?: typeof fetch | RequestOptions
+): Promise<FindingView[]>;
+export async function listFindings(
+  paramsOrOpts?: ListFindingsParams | typeof fetch | RequestOptions,
+  maybeOpts?: typeof fetch | RequestOptions
 ): Promise<FindingView[]> {
-  const { fetchImpl, signal } = resolveRequestOptions(opts);
-  return apiRequest<FindingView[]>('/api/findings', { fetchImpl, signal });
+  let params: ListFindingsParams = {};
+  let resolvedOpts: typeof fetch | RequestOptions | undefined = maybeOpts;
+
+  if (typeof paramsOrOpts === 'function') {
+    resolvedOpts = paramsOrOpts;
+  } else if (
+    paramsOrOpts &&
+    maybeOpts === undefined &&
+    ('fetchImpl' in paramsOrOpts || 'signal' in paramsOrOpts) &&
+    !(
+      'q' in paramsOrOpts ||
+      'cve_id' in paramsOrOpts ||
+      'source_label' in paramsOrOpts ||
+      'cursor' in paramsOrOpts ||
+      'limit' in paramsOrOpts
+    )
+  ) {
+    resolvedOpts = paramsOrOpts as RequestOptions;
+  } else if (paramsOrOpts && typeof paramsOrOpts === 'object') {
+    params = paramsOrOpts as ListFindingsParams;
+  }
+
+  const { fetchImpl, signal } = resolveRequestOptions(resolvedOpts);
+  const qs = new URLSearchParams();
+  if (params.q?.trim()) qs.set('q', params.q.trim());
+  if (params.cve_id?.trim()) qs.set('cve_id', params.cve_id.trim());
+  if (params.source_label?.trim()) qs.set('source_label', params.source_label.trim());
+  if (params.cursor) qs.set('cursor', params.cursor);
+  if (params.limit !== undefined) qs.set('limit', String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiRequest<FindingView[]>(`/api/findings${suffix}`, { fetchImpl, signal });
 }
 
 export async function createFinding(
-  payload: {
-    source_label: string;
-    observed_at: string;
-    summary: string;
-    source_reference?: string | null;
-    cve_id?: string | null;
-  },
+  payload: IngestFindingInput,
   opts?: typeof fetch | RequestOptions
 ): Promise<FindingView> {
   const { fetchImpl, signal } = resolveRequestOptions(opts);
@@ -385,6 +458,26 @@ export async function createFinding(
     fetchImpl,
     signal
   });
+}
+
+export async function ingestFindingsBatch(
+  items: IngestFindingInput[],
+  opts?: typeof fetch | RequestOptions
+): Promise<IngestFindingsResponse> {
+  const { fetchImpl, signal } = resolveRequestOptions(opts);
+  return apiRequest<IngestFindingsResponse>('/api/findings/ingest', {
+    method: 'POST',
+    body: { items },
+    fetchImpl,
+    signal
+  });
+}
+
+export async function getAnalyticsSummary(
+  opts?: typeof fetch | RequestOptions
+): Promise<AnalyticsSummaryResponse> {
+  const { fetchImpl, signal } = resolveRequestOptions(opts);
+  return apiRequest<AnalyticsSummaryResponse>('/api/analytics/summary', { fetchImpl, signal });
 }
 
 export async function linkFinding(

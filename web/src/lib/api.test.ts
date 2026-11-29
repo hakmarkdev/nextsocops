@@ -7,11 +7,13 @@ import {
   createFinding,
   detachFinding,
   fetchSession,
+  getAnalyticsSummary,
   getCase,
   getCsrfToken,
   getCurrentHandoff,
   getHandoffHistory,
   getInvestigation,
+  ingestFindingsBatch,
   isAbortError,
   isSafeHttpsUrl,
   isValidUuid,
@@ -416,5 +418,85 @@ describe('api client helpers', () => {
         product_slug: null
       })
     ).toBeNull();
+  });
+
+  it('fetches SOC analytics summary without sending X-CSRF-Token', async () => {
+    setCsrfToken('csrf-analytics');
+    const summaryPayload = {
+      storage_mode: 'hybrid_clickhouse' as const,
+      findings_total: 120,
+      findings_last_24h: 18,
+      top_cves: [{ cve_id: 'CVE-2024-6387', count: 9 }],
+      handoffs_acknowledged: 14,
+      p50_handoff_ack_seconds: 42.5,
+      p95_handoff_ack_seconds: 195.0,
+      investigations_total: 7,
+      investigations_kev_listed: 3,
+      p50_investigation_ms: 2150
+    };
+    const mockFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(jsonResponse(summaryPayload));
+
+    const res = await getAnalyticsSummary({ fetchImpl: mockFetch });
+    expect(res).toEqual(summaryPayload);
+    expect(mockFetch.mock.calls[0]?.[0]).toBe('/api/analytics/summary');
+    const init = mockFetch.mock.calls[0]?.[1];
+    expect(init?.method).toBe('GET');
+    expect((init?.headers as Record<string, string>)['X-CSRF-Token']).toBeUndefined();
+  });
+
+  it('posts bulk finding ingestion batch with X-CSRF-Token and items envelope', async () => {
+    setCsrfToken('csrf-ingest');
+    const items = [
+      {
+        source_label: 'SIEM',
+        observed_at: '2026-11-29T08:00:00Z',
+        summary: 'Pre-auth sshd crash spike',
+        source_reference: 'SIEM-42',
+        cve_id: 'CVE-2024-6387'
+      }
+    ];
+    const mockResponse = {
+      ingested: 1,
+      storage: 'clickhouse' as const,
+      ids: ['11111111-2222-3333-4444-555555555555']
+    };
+    const mockFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(jsonResponse(mockResponse, 201));
+
+    const res = await ingestFindingsBatch(items, { fetchImpl: mockFetch });
+    expect(res).toEqual(mockResponse);
+    expect(mockFetch.mock.calls[0]?.[0]).toBe('/api/findings/ingest');
+    const init = mockFetch.mock.calls[0]?.[1];
+    expect(init?.method).toBe('POST');
+    expect((init?.headers as Record<string, string>)['X-CSRF-Token']).toBe('csrf-ingest');
+    expect(JSON.parse(String(init?.body))).toEqual({ items });
+  });
+
+  it('supports backward-compatible listFindings calls and encodes search query params', async () => {
+    const controller = new AbortController();
+    const mockFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse([]))
+      .mockResolvedValueOnce(jsonResponse([]))
+      .mockResolvedValueOnce(jsonResponse([]));
+
+    await listFindings(mockFetch);
+    await listFindings({ signal: controller.signal, fetchImpl: mockFetch });
+    await listFindings(
+      {
+        q: '  sshd crash  ',
+        cve_id: 'CVE-2024-6387',
+        source_label: 'SIEM',
+        limit: 50
+      },
+      { fetchImpl: mockFetch, signal: controller.signal }
+    );
+
+    expect(mockFetch.mock.calls[0]?.[0]).toBe('/api/findings');
+    expect(mockFetch.mock.calls[1]?.[0]).toBe('/api/findings');
+    expect(mockFetch.mock.calls[1]?.[1]?.signal).toBe(controller.signal);
+    expect(mockFetch.mock.calls[2]?.[0]).toBe(
+      '/api/findings?q=sshd+crash&cve_id=CVE-2024-6387&source_label=SIEM&limit=50'
+    );
+    expect(mockFetch.mock.calls[2]?.[1]?.signal).toBe(controller.signal);
   });
 });

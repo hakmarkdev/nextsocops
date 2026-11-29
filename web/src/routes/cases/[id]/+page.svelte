@@ -52,6 +52,14 @@
   let selectedAssignee = $state<string>('');
   let selectedExistingFinding = $state<string>('');
 
+  // ClickHouse / team findings search filters
+  let findingSearchQ = $state('');
+  let findingSearchCve = $state('');
+  let appliedSearchQ = $state('');
+  let appliedSearchCve = $state('');
+  let findingSearching = $state(false);
+  let findingSearchError = $state<string | null>(null);
+
   // Create finding form
   let showNewFinding = $state(false);
   let fSourceLabel = $state('');
@@ -68,6 +76,7 @@
   let caseId = $derived(page.params.id ?? '');
   let isAnalyst = $derived(sessionCtx.current?.role === 'analyst');
   let isOpen = $derived(caseDetail?.status === 'open');
+  let hasActiveFindingSearch = $derived(appliedSearchQ !== '' || appliedSearchCve !== '');
 
   let activeMembers = $derived(caseDetail ? caseDetail.team_members.filter((m) => m.active) : []);
   let currentAssigneeIsInactive = $derived.by(() => {
@@ -83,6 +92,8 @@
 
   let caseRequestSeq = 0;
   let caseAbortController: AbortController | null = null;
+  let findingSearchSeq = 0;
+  let findingSearchAbortController: AbortController | null = null;
 
   async function refreshCase(preserveError = false) {
     const targetId = caseId;
@@ -108,10 +119,18 @@
       error = null;
     }
 
+    const searchParams =
+      appliedSearchQ || appliedSearchCve
+        ? {
+            q: appliedSearchQ || undefined,
+            cve_id: appliedSearchCve || undefined
+          }
+        : undefined;
+
     try {
       const [detail, teamFindings] = await Promise.all([
         getCase(targetId, { signal: controller.signal }),
-        listFindings({ signal: controller.signal })
+        listFindings(searchParams, { signal: controller.signal })
       ]);
       if (seq !== caseRequestSeq) return;
       caseDetail = detail;
@@ -129,15 +148,82 @@
     }
   }
 
+  async function runFindingSearch(qVal: string, cveVal: string) {
+    if (!sessionCtx.current) return;
+
+    findingSearchAbortController?.abort();
+    const controller = new AbortController();
+    findingSearchAbortController = controller;
+    const seq = ++findingSearchSeq;
+
+    findingSearching = true;
+    findingSearchError = null;
+
+    try {
+      const results = await listFindings(
+        {
+          q: qVal || undefined,
+          cve_id: cveVal || undefined
+        },
+        { signal: controller.signal }
+      );
+      if (seq !== findingSearchSeq) return;
+      allFindings = results;
+      appliedSearchQ = qVal;
+      appliedSearchCve = cveVal;
+      if (selectedExistingFinding && !results.some((f) => f.id === selectedExistingFinding)) {
+        selectedExistingFinding = '';
+      }
+    } catch (err) {
+      if (isAbortError(err) || seq !== findingSearchSeq) return;
+      findingSearchError = err instanceof ApiClientError ? err.message : 'Failed to search findings';
+    } finally {
+      if (seq === findingSearchSeq) {
+        findingSearching = false;
+      }
+    }
+  }
+
+  async function handleSearchFindings(e: SubmitEvent) {
+    e.preventDefault();
+    const trimmedQ = findingSearchQ.trim();
+    const trimmedCve = findingSearchCve.trim();
+
+    if (trimmedQ.length > 200) {
+      findingSearchError = 'Keyword query must be at most 200 characters.';
+      return;
+    }
+    if (trimmedCve && !isValidCveId(trimmedCve)) {
+      findingSearchError = 'CVE filter must match CVE-YYYY-NNNN (e.g., CVE-2024-6387).';
+      return;
+    }
+
+    await runFindingSearch(trimmedQ, trimmedCve);
+  }
+
+  async function handleClearFindingSearch() {
+    findingSearchQ = '';
+    findingSearchCve = '';
+    findingSearchError = null;
+    await runFindingSearch('', '');
+  }
+
   $effect(() => {
     const _session = sessionCtx.current;
     const _id = caseId;
 
     caseAbortController?.abort();
+    findingSearchAbortController?.abort();
     caseDetail = null;
     allFindings = [];
     selectedAssignee = '';
     selectedExistingFinding = '';
+    findingSearchQ = '';
+    findingSearchCve = '';
+    appliedSearchQ = '';
+    appliedSearchCve = '';
+    findingSearching = false;
+    findingSearchError = null;
     showNewFinding = false;
     pendingHandoffImport = null;
     notice = null;
@@ -158,6 +244,7 @@
 
     return () => {
       caseAbortController?.abort();
+      findingSearchAbortController?.abort();
     };
   });
 
@@ -411,6 +498,41 @@
         </h2>
         {#if isAnalyst && isOpen}
           <div class="flex flex-wrap items-center gap-2">
+            <form onsubmit={handleSearchFindings} class="flex flex-wrap items-center gap-1.5">
+              <input
+                type="search"
+                aria-label="Search findings by keyword"
+                maxlength="200"
+                bind:value={findingSearchQ}
+                placeholder="Search findings…"
+                class="w-40 rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-500"
+              />
+              <input
+                type="text"
+                aria-label="Filter findings by CVE ID"
+                maxlength="32"
+                bind:value={findingSearchCve}
+                placeholder="CVE-YYYY-NNNN"
+                class="w-32 rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-200 placeholder:text-slate-500"
+              />
+              <button
+                type="submit"
+                disabled={findingSearching || saving}
+                class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+              >
+                {findingSearching ? 'Searching…' : 'Search'}
+              </button>
+              <button
+                type="button"
+                onclick={handleClearFindingSearch}
+                disabled={findingSearching ||
+                  saving ||
+                  (!findingSearchQ && !findingSearchCve && !hasActiveFindingSearch && !findingSearchError)}
+                class="rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-40"
+              >
+                Clear
+              </button>
+            </form>
             {#if unlinkedFindings.length > 0}
               <select
                 aria-label="Link existing team finding"
@@ -419,7 +541,9 @@
               >
                 <option value="">Link existing team finding…</option>
                 {#each unlinkedFindings as uf (uf.id)}
-                  <option value={uf.id}>{uf.source_label}: {uf.summary.slice(0, 50)}</option>
+                  <option value={uf.id}>
+                    {uf.source_label}{uf.cve_id ? ` [${uf.cve_id}]` : ''}: {uf.summary.slice(0, 50)}
+                  </option>
                 {/each}
               </select>
               <button
@@ -430,6 +554,8 @@
               >
                 Link
               </button>
+            {:else if hasActiveFindingSearch && !findingSearching}
+              <span class="text-xs text-slate-400">No matching unlinked findings.</span>
             {/if}
             <button
               type="button"
@@ -441,6 +567,15 @@
           </div>
         {/if}
       </div>
+
+      {#if findingSearchError && isAnalyst && isOpen}
+        <div
+          role="alert"
+          class="rounded-md border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200"
+        >
+          {findingSearchError}
+        </div>
+      {/if}
 
       {#if showNewFinding && isAnalyst && isOpen}
         <form

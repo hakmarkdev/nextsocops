@@ -122,5 +122,5 @@ Every phase and sub-bullet below maps to **one atomic Conventional Commit**. Che
   - Add `POST /api/findings/ingest` (`1..=1000`), filtered `GET /api/findings` with Postgres fallback, on-demand CH->PG promotion on case link, and integration tests.
 - [x] `feat(analytics): add SOC KPI analytics endpoint powered by ClickHouse with Postgres fallback`
   - Add `GET /api/analytics/summary` computing team-scoped findings, handoff p50/p95 ack, and investigation/KEV metrics with Postgres fallback and tests.
-- [ ] `feat(web): add SOC KPI analytics strip and ClickHouse finding search/ingest controls`
+- [x] `feat(web): add SOC KPI analytics strip and ClickHouse finding search/ingest controls`
   - Add KPI strip, bulk finding ingest modal, and ClickHouse finding search on case detail with Vitest + check + build verification.
