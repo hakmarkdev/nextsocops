@@ -86,7 +86,7 @@ Every phase and sub-bullet below maps to **one atomic Conventional Commit**. Che
   - Implement `api/src/providers/tavily.rs` and `api/src/advisories.rs`: up to 3 concurrent `tokio::join!` queries (`max_results=5`, `include_answer=false`), allowlisted advisory domains + `https://` validation, bounded untrusted excerpts, and pinned 30-minute TTL CISA KEV JSON feed cache (`listed` / `not_listed_as_of_check` / `unverified`).
 - [x] `feat(providers): add distil SLM client, Gemini Decision 1 router, and optional Neon critique`
   - Implement `api/src/providers/distil.rs` and `api/src/providers/gemini.rs` with strict JSON schema + citation ID validation, Decision 1 routing (`show_draft` / `request_deeper_review` / `insufficient_evidence`) plus deterministic escalation rules, and `ENABLE_NEON`-gated Gemini 4 Neon critique with graceful degradation to `needs_review`.
-- [ ] `feat(web): implement InvestigationPanel with query preview, stage progress, and side-by-side critique`
+- [x] `feat(web): implement InvestigationPanel with query preview, stage progress, and side-by-side critique`
   - Implement `web/src/lib/InvestigationPanel.svelte` with visible public query approval dialog, live stage status polling, source/KEV/applicability view, side-by-side SLM draft & Neon critique, one-click copy into editable handoff draft, and manual handoff fallback on provider failure.
 
 ---

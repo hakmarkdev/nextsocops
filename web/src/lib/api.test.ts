@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   ApiClientError,
+  buildPublicQueryPreview,
   createCase,
   fetchSession,
   isSafeHttpsUrl,
@@ -88,5 +89,31 @@ describe('api client helpers', () => {
       code: 'stale_revision',
       detail: 'expected 1'
     } satisfies Partial<ApiClientError>);
+  });
+
+  it('builds deterministic public query previews matching server rules', () => {
+    expect(
+      buildPublicQueryPreview({
+        cve_id: 'CVE-2024-6387',
+        topic_id: null,
+        product_slug: 'openssh'
+      })
+    ).toBe('CVE-2024-6387 OpenSSH security advisory affected fixed versions');
+
+    expect(
+      buildPublicQueryPreview({
+        cve_id: 'BAD-CVE',
+        topic_id: null,
+        product_slug: null
+      })
+    ).toBeNull();
+
+    expect(
+      buildPublicQueryPreview({
+        cve_id: null,
+        topic_id: 'distro_backport',
+        product_slug: 'openssl'
+      })
+    ).toBe('OpenSSL Ubuntu Red Hat Debian security advisory backport');
   });
 });

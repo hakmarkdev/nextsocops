@@ -362,3 +362,162 @@ export async function acknowledgeHandoff(
     { method: 'PUT', fetchImpl }
   );
 }
+
+export interface StructuredQueryInputs {
+  cve_id: string | null;
+  topic_id: string | null;
+  product_slug: string | null;
+}
+
+export interface InvestigationSourceView {
+  source_id: string;
+  url: string;
+  title: string;
+  excerpt: string;
+  retrieved_at: string;
+  advisory_class: string;
+}
+
+export interface SlmDraftView {
+  applicability: 'affected' | 'unaffected' | 'unknown';
+  evidence_ids: string[];
+  missing: string[];
+  observations?: { text: string; evidence_ids: string[] }[];
+  hypotheses?: { text: string; evidence_ids: string[] }[];
+  unknowns?: string[];
+  suggested_verification_actions?: string[];
+}
+
+export interface NeonCritiqueView {
+  claims: {
+    claim_id: string;
+    status: string;
+    supporting_evidence_ids: string[];
+    conflicting_evidence_ids: string[];
+  }[];
+  gaps: string[];
+  suggested_corrections: string[];
+}
+
+export interface InvestigationRunView {
+  id: string;
+  case_id: string;
+  requester_id: string;
+  request_id: string;
+  query_inputs: StructuredQueryInputs;
+  approved_query: string;
+  selected_finding_ids: string[];
+  request_deeper_review: boolean;
+  status: 'queued' | 'running' | 'complete' | 'needs_review' | 'failed';
+  stage: string;
+  enrichment: {
+    cve_id?: string | null;
+    kev_status?: 'listed' | 'not_listed_as_of_check' | 'unverified';
+    kev_checked_at?: string;
+    kev_date_added?: string | null;
+    source_count?: number;
+    local_exploitation_note?: string;
+  } | null;
+  draft: SlmDraftView | null;
+  review_recommendation: 'show_draft' | 'request_deeper_review' | 'insufficient_evidence' | null;
+  critique: NeonCritiqueView | null;
+  stage_outcomes: Record<string, string>;
+  failure_reason: string | null;
+  model_version: string | null;
+  prompt_version: string | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  sources: InvestigationSourceView[];
+}
+
+export const INVESTIGATION_TOPICS: { id: string; label: string; phrase: string }[] = [
+  {
+    id: 'cve_applicability',
+    label: 'CVE applicability (affected / fixed versions)',
+    phrase: 'vulnerability advisory affected fixed versions'
+  },
+  {
+    id: 'kev_exploitation',
+    label: 'CISA KEV active exploitation',
+    phrase: 'CISA KEV active exploitation advisory'
+  },
+  {
+    id: 'vendor_mitigation',
+    label: 'Vendor mitigation / workaround',
+    phrase: 'vendor security advisory mitigation workaround'
+  },
+  {
+    id: 'distro_backport',
+    label: 'Linux distro backport advisory (USN/RHSA/DSA)',
+    phrase: 'Ubuntu Red Hat Debian security advisory backport'
+  }
+];
+
+export const INVESTIGATION_PRODUCTS: { slug: string; label: string }[] = [
+  { slug: 'openssh', label: 'OpenSSH' },
+  { slug: 'openssl', label: 'OpenSSL' },
+  { slug: 'apache-httpd', label: 'Apache HTTP Server' },
+  { slug: 'nginx', label: 'NGINX' },
+  { slug: 'ivanti-connect-secure', label: 'Ivanti Connect Secure' },
+  { slug: 'palo-alto-panos', label: 'Palo Alto PAN-OS' },
+  { slug: 'fortios', label: 'Fortinet FortiOS' },
+  { slug: 'linux-kernel', label: 'Linux kernel' }
+];
+
+export function buildPublicQueryPreview(inputs: StructuredQueryInputs): string | null {
+  const cve = inputs.cve_id?.trim() || null;
+  const topic = inputs.topic_id?.trim() || null;
+  const prod = inputs.product_slug?.trim() || null;
+
+  const prodObj = prod ? INVESTIGATION_PRODUCTS.find((p) => p.slug === prod) : undefined;
+  const topicObj = topic ? INVESTIGATION_TOPICS.find((t) => t.id === topic) : undefined;
+
+  if (cve) {
+    if (!/^CVE-\d{4}-\d{4,}$/.test(cve)) return null;
+    const parts = [cve];
+    if (prodObj) parts.push(prodObj.label);
+    parts.push(topicObj ? topicObj.phrase : 'security advisory affected fixed versions');
+    return parts.join(' ');
+  }
+
+  if (topicObj && prodObj) {
+    return `${prodObj.label} ${topicObj.phrase}`;
+  }
+  return null;
+}
+
+export async function listInvestigations(
+  caseId: string,
+  fetchImpl?: typeof fetch
+): Promise<InvestigationRunView[]> {
+  return apiRequest<InvestigationRunView[]>(`/api/cases/${caseId}/investigations`, { fetchImpl });
+}
+
+export async function getInvestigation(
+  caseId: string,
+  runId: string,
+  fetchImpl?: typeof fetch
+): Promise<InvestigationRunView> {
+  return apiRequest<InvestigationRunView>(`/api/cases/${caseId}/investigations/${runId}`, {
+    fetchImpl
+  });
+}
+
+export async function startInvestigation(
+  caseId: string,
+  payload: {
+    request_id: string;
+    selected_finding_ids: string[];
+    query_inputs: StructuredQueryInputs;
+    approved_query: string;
+    request_deeper_review: boolean;
+  },
+  fetchImpl?: typeof fetch
+): Promise<{ run_id: string; status: string; approved_query: string }> {
+  return apiRequest(`/api/cases/${caseId}/investigations`, {
+    method: 'POST',
+    body: payload,
+    fetchImpl
+  });
+}

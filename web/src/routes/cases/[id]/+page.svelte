@@ -17,6 +17,7 @@
   } from '$lib/api';
   import { priorityClasses } from '$lib/handoff-utils';
   import HandoffPanel from '$lib/HandoffPanel.svelte';
+  import InvestigationPanel from '$lib/InvestigationPanel.svelte';
 
   const sessionCtx = getContext<{ current: SessionInfo | null; loading: boolean }>('session');
 
@@ -402,6 +403,8 @@
         </ul>
       {/if}
     </section>
+
+    <InvestigationPanel {caseDetail} session={sessionCtx.current} />
 
     <HandoffPanel
       {caseDetail}
