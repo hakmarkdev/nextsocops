@@ -6,12 +6,13 @@
   <meta name="theme-color" content="#121413">
   <meta name="description" content="Explore the NextSOCOps case console, shift handoffs, evidence-grounded CVE investigations, architecture and local configuration.">
   <title>NextSOCOps · Project guide</title>
+  <link rel="icon" type="image/svg+xml" href="logo.svg">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body id="top">
 <a class="skip" href="#main">Skip to content</a>
 <header><div class="bar">
-  <a class="brand" href="#top"><i class="mark" aria-hidden="true"></i>NextSOCOps</a>
+  <a class="brand" href="#top"><img src="logo.svg" alt="" width="32" height="32">NextSOCOps</a>
   <nav aria-label="Project guide"><a href="#architecture">Architecture</a><a href="#implementation">Implementation</a><a href="#configuration">Configuration</a></nav>
 </div></header>
 <main id="main">
@@ -64,5 +65,5 @@ docker compose exec backend target/debug/seed</code></pre></div>
     <details><summary><code>ENABLE_NEON</code><span>false</span></summary><p>Enables Gemini critique for escalated investigations. Supply <code>GCP_GEMINI_API_KEY</code> for connected Gemini calls and <code>TAVILY_API_KEY</code> for live advisory searches in the server environment.</p></details>
   </section>
 </main>
-<footer><div class="bar"><a class="brand" href="#top"><i class="mark" aria-hidden="true"></i>NextSOCOps</a><a href="#top">Back to top</a></div></footer>
+<footer><div class="bar"><a class="brand" href="#top"><img src="logo.svg" alt="" width="32" height="32">NextSOCOps</a><a href="#top">Back to top</a></div></footer>
 </body></html>

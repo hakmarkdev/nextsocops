@@ -21,7 +21,6 @@ header { border-bottom: 1px solid var(--edge); }
 .bar, nav, .brand, figcaption, .legend, .legend span { display: flex; align-items: center; }
 .bar { min-height: 4.7rem; justify-content: space-between; gap: 1rem; }
 .brand { gap: .65rem; font-size: 1.17rem; font-weight: 720; letter-spacing: -.055em; }
-.mark { width: 1.35rem; height: 1.5rem; background: repeating-linear-gradient(125deg, var(--accent) 0 3px, transparent 3px 6px); transform: skewY(-10deg); }
 nav { gap: clamp(.8rem, 3vw, 2.2rem); }
 nav a, footer .bar > a:last-child { font-size: .91rem; color: var(--muted); }
 nav a:hover, footer a:hover, .secondary:hover { color: var(--accent); }
