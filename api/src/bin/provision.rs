@@ -1,4 +1,6 @@
 use clap::{Parser, Subcommand, ValueEnum};
+use nextsocops_api::clickhouse::ClickHouseClient;
+use nextsocops_api::config::ClickHouseSettings;
 use nextsocops_api::db;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -63,6 +65,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|_| "DATABASE_URL environment variable is required")?;
     let pool = db::connect_pool(&database_url).await?;
     db::run_migrations(&pool).await?;
+
+    let ch_settings = ClickHouseSettings::from_env()?;
+    if ch_settings.enable_clickhouse {
+        let ch = ClickHouseClient::new(
+            &ch_settings.url,
+            &ch_settings.database,
+            &ch_settings.user,
+            ch_settings.password,
+        )?;
+        ch.ensure_schema().await?;
+        println!(
+            "ensured clickhouse schema in database '{}'",
+            ch.database()
+        );
+    }
 
     match cli.command {
         Commands::Member {

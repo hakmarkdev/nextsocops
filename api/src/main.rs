@@ -35,6 +35,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let bind_addr = config.bind_addr;
     let state = AppState::new(config, pool);
+    if let Some(ref ch) = state.clickhouse {
+        ch.ensure_schema().await?;
+        tracing::info!(database = %ch.database(), "clickhouse schema ensured");
+    }
     let app = build_router(state);
 
     let listener = TcpListener::bind(bind_addr).await?;

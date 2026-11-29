@@ -114,7 +114,7 @@ Every phase and sub-bullet below maps to **one atomic Conventional Commit**. Che
   - Append Phase 6 commit-by-commit checklist to `TODO.md`.
 - [x] `chore(infra): add ClickHouse OSS service, config, and init schema to Docker Compose`
   - Add ClickHouse 25.3-alpine, 4 GiB limits.xml, single-node MergeTree/ReplacingMergeTree initdb schema, Python config unit test, and env/deploy docs.
-- [ ] `feat(clickhouse): add typed ClickHouse HTTP client, config settings, and /readyz check`
+- [x] `feat(clickhouse): add typed ClickHouse HTTP client, config settings, and /readyz check`
   - Add `ClickHouseClient`, config settings/validation/redaction, startup `ensure_schema`, concurrent `/readyz` ping, and unit/mock-HTTP tests.
 - [ ] `feat(outbox): add 0003_clickhouse_outbox.sql migration and background batch relay`
   - Add transactional outbox migration, `FOR UPDATE SKIP LOCKED` visibility-timeout relay, enqueue hooks across cases/handoffs/seed/worker, and unit/mock-HTTP tests.

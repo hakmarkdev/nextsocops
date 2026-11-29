@@ -53,6 +53,11 @@ pub fn test_config(database_url: String) -> Config {
         slm_api_key: None,
         enable_investigations: true,
         enable_neon: false,
+        enable_clickhouse: false,
+        clickhouse_url: "http://127.0.0.1:8123".to_string(),
+        clickhouse_database: "nextsocops".to_string(),
+        clickhouse_user: "nextsocops".to_string(),
+        clickhouse_password: None,
         web_build_dir: None,
     }
 }

@@ -1,6 +1,7 @@
 pub mod advisories;
 pub mod auth;
 pub mod cases;
+pub mod clickhouse;
 pub mod config;
 pub mod db;
 pub mod handoffs;
@@ -26,10 +27,27 @@ pub struct AppState {
     pub db: PgPool,
     pub http: reqwest::Client,
     pub oidc: auth::OidcCache,
+    pub clickhouse: Option<clickhouse::ClickHouseClient>,
 }
 
 impl AppState {
     pub fn new(config: Config, db: PgPool) -> Self {
+        let clickhouse = if config.enable_clickhouse {
+            Some(
+                clickhouse::ClickHouseClient::from_config(&config)
+                    .expect("valid ClickHouse configuration"),
+            )
+        } else {
+            None
+        };
+        Self::with_clickhouse(config, db, clickhouse)
+    }
+
+    pub fn with_clickhouse(
+        config: Config,
+        db: PgPool,
+        clickhouse: Option<clickhouse::ClickHouseClient>,
+    ) -> Self {
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(15))
             .redirect(reqwest::redirect::Policy::none())
@@ -40,6 +58,7 @@ impl AppState {
             db,
             http,
             oidc: auth::OidcCache::default(),
+            clickhouse,
         }
     }
 }
@@ -93,16 +112,42 @@ async fn healthz() -> (StatusCode, Json<Value>) {
 }
 
 async fn readyz(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
-    match db::check_ready(&state.db).await {
-        Ok(()) => (StatusCode::OK, Json(json!({ "status": "ready" }))),
-        Err(err) => {
-            let (kind, sqlstate) = models::sanitize_sqlx_error(&err);
-            tracing::warn!(error_kind = kind, sqlstate = ?sqlstate, "readiness check failed");
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({ "status": "unavailable" })),
-            )
+    evaluate_ready(
+        db::check_ready(&state.db),
+        state.clickhouse.as_ref(),
+    )
+    .await
+}
+
+async fn evaluate_ready<F>(
+    pg_fut: F,
+    ch: Option<&clickhouse::ClickHouseClient>,
+) -> (StatusCode, Json<Value>)
+where
+    F: std::future::Future<Output = Result<(), sqlx::Error>>,
+{
+    let (pg_res, ch_res) = tokio::join!(pg_fut, async {
+        match ch {
+            Some(client) => client.ping().await,
+            None => Ok(()),
         }
+    });
+
+    if let Err(ref err) = pg_res {
+        let (kind, sqlstate) = models::sanitize_sqlx_error(err);
+        tracing::warn!(error_kind = kind, sqlstate = ?sqlstate, "postgres readiness check failed");
+    }
+    if let Err(ref err) = ch_res {
+        tracing::warn!(error_category = err.category(), "clickhouse readiness check failed");
+    }
+
+    if pg_res.is_ok() && ch_res.is_ok() {
+        (StatusCode::OK, Json(json!({ "status": "ready" })))
+    } else {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "status": "unavailable" })),
+        )
     }
 }
 
@@ -160,6 +205,11 @@ mod tests {
             slm_api_key: None,
             enable_investigations: true,
             enable_neon: false,
+            enable_clickhouse: false,
+            clickhouse_url: "http://127.0.0.1:8123".into(),
+            clickhouse_database: "nextsocops".into(),
+            clickhouse_user: "nextsocops".into(),
+            clickhouse_password: None,
             web_build_dir: Some(tmp_dir.to_string_lossy().into_owned()),
         };
         let pool = PgPoolOptions::new()
@@ -214,5 +264,66 @@ mod tests {
         assert_eq!(spa_post.status(), StatusCode::METHOD_NOT_ALLOWED);
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn readyz_checks_clickhouse_concurrently_and_returns_503_when_down() {
+        use axum::routing::get;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use tokio::net::TcpListener;
+
+        let healthy = Arc::new(AtomicBool::new(true));
+        let ch_app = Router::new().route(
+            "/ping",
+            get({
+                let healthy = healthy.clone();
+                move || {
+                    let healthy = healthy.clone();
+                    async move {
+                        if healthy.load(Ordering::SeqCst) {
+                            (StatusCode::OK, "Ok.\n")
+                        } else {
+                            (StatusCode::SERVICE_UNAVAILABLE, "down")
+                        }
+                    }
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, ch_app).await;
+        });
+
+        let ch = clickhouse::ClickHouseClient::new(
+            &format!("http://{addr}"),
+            "nextsocops",
+            "nextsocops",
+            None,
+        )
+        .unwrap();
+
+        // Both Postgres and ClickHouse healthy -> 200 ready
+        let (st, Json(body)) = evaluate_ready(async { Ok(()) }, Some(&ch)).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(body, json!({ "status": "ready" }));
+
+        // Mock ClickHouse returns 503 -> 503 unavailable
+        healthy.store(false, Ordering::SeqCst);
+        let (st, Json(body)) = evaluate_ready(async { Ok(()) }, Some(&ch)).await;
+        assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body, json!({ "status": "unavailable" }));
+
+        // Postgres down even when ClickHouse healthy -> 503 unavailable
+        healthy.store(true, Ordering::SeqCst);
+        let (st, Json(body)) =
+            evaluate_ready(async { Err(sqlx::Error::PoolTimedOut) }, Some(&ch)).await;
+        assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body, json!({ "status": "unavailable" }));
+
+        // ClickHouse disabled (None) with healthy Postgres -> 200 ready
+        let (st, Json(body)) = evaluate_ready(async { Ok(()) }, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(body, json!({ "status": "ready" }));
     }
 }

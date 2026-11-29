@@ -26,6 +26,11 @@ pub struct Config {
     pub slm_api_key: Option<String>,
     pub enable_investigations: bool,
     pub enable_neon: bool,
+    pub enable_clickhouse: bool,
+    pub clickhouse_url: String,
+    pub clickhouse_database: String,
+    pub clickhouse_user: String,
+    pub clickhouse_password: Option<String>,
     pub web_build_dir: Option<String>,
 }
 
@@ -47,8 +52,49 @@ impl fmt::Debug for Config {
             .field("slm_api_key_set", &self.slm_api_key.is_some())
             .field("enable_investigations", &self.enable_investigations)
             .field("enable_neon", &self.enable_neon)
+            .field("enable_clickhouse", &self.enable_clickhouse)
+            .field("clickhouse_url", &self.clickhouse_url)
+            .field("clickhouse_database", &self.clickhouse_database)
+            .field("clickhouse_user", &self.clickhouse_user)
+            .field("clickhouse_password_set", &self.clickhouse_password.is_some())
             .field("web_build_dir", &self.web_build_dir)
             .finish()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ClickHouseSettings {
+    pub enable_clickhouse: bool,
+    pub url: String,
+    pub database: String,
+    pub user: String,
+    pub password: Option<String>,
+}
+
+impl ClickHouseSettings {
+    pub fn from_env() -> Result<Self, ConfigError> {
+        Self::from_lookup(|k| std::env::var(k).ok())
+    }
+
+    pub fn from_lookup<F>(lookup: F) -> Result<Self, ConfigError>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let enable_clickhouse = env_bool(&lookup, "ENABLE_CLICKHOUSE", false)?;
+        let raw_ch_url = env_or(&lookup, "CLICKHOUSE_URL", "http://127.0.0.1:8123");
+        let url = validate_clickhouse_url(&raw_ch_url)?;
+        let database = env_or(&lookup, "CLICKHOUSE_DB", "nextsocops");
+        validate_clickhouse_database(&database)?;
+        let user = env_or(&lookup, "CLICKHOUSE_USER", "nextsocops");
+        let password = env_opt(&lookup, "CLICKHOUSE_PASSWORD");
+
+        Ok(Self {
+            enable_clickhouse,
+            url,
+            database,
+            user,
+            password,
+        })
     }
 }
 
@@ -119,6 +165,7 @@ impl Config {
 
         let enable_investigations = env_bool(&lookup, "ENABLE_INVESTIGATIONS", true)?;
         let enable_neon = env_bool(&lookup, "ENABLE_NEON", false)?;
+        let ch = ClickHouseSettings::from_lookup(&lookup)?;
         let web_build_dir = env_opt(&lookup, "WEB_BUILD_DIR");
 
         Ok(Self {
@@ -137,6 +184,11 @@ impl Config {
             slm_api_key,
             enable_investigations,
             enable_neon,
+            enable_clickhouse: ch.enable_clickhouse,
+            clickhouse_url: ch.url,
+            clickhouse_database: ch.database,
+            clickhouse_user: ch.user,
+            clickhouse_password: ch.password,
             web_build_dir,
         })
     }
@@ -197,6 +249,70 @@ pub fn validate_app_origin(raw: &str) -> Result<(String, Url), ConfigError> {
 
     let canonical = parsed.origin().ascii_serialization();
     Ok((canonical, parsed))
+}
+
+pub fn validate_clickhouse_url(raw: &str) -> Result<String, ConfigError> {
+    let trimmed = raw.trim();
+    let parsed = Url::parse(trimmed)
+        .map_err(|e| ConfigError::Invalid("CLICKHOUSE_URL", format!("invalid URL: {e}")))?;
+
+    match parsed.scheme() {
+        "http" | "https" => {}
+        other => {
+            return Err(ConfigError::Invalid(
+                "CLICKHOUSE_URL",
+                format!("scheme must be http or https, got '{other}'"),
+            ));
+        }
+    }
+
+    if parsed.host().is_none() {
+        return Err(ConfigError::Invalid(
+            "CLICKHOUSE_URL",
+            "must include a host".to_string(),
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(ConfigError::Invalid(
+            "CLICKHOUSE_URL",
+            "must not contain userinfo".to_string(),
+        ));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(ConfigError::Invalid(
+            "CLICKHOUSE_URL",
+            "must not contain query or fragment".to_string(),
+        ));
+    }
+
+    Ok(parsed.as_str().trim_end_matches('/').to_string())
+}
+
+pub fn validate_clickhouse_database(raw: &str) -> Result<(), ConfigError> {
+    let bytes = raw.as_bytes();
+    if bytes.is_empty() || bytes.len() > 63 {
+        return Err(ConfigError::Invalid(
+            "CLICKHOUSE_DB",
+            "must be 1..=63 ASCII identifier characters".to_string(),
+        ));
+    }
+    let first = bytes[0];
+    if !(first.is_ascii_alphabetic() || first == b'_') {
+        return Err(ConfigError::Invalid(
+            "CLICKHOUSE_DB",
+            "must start with an ASCII letter or underscore".to_string(),
+        ));
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+    {
+        return Err(ConfigError::Invalid(
+            "CLICKHOUSE_DB",
+            "must match ^[A-Za-z_][A-Za-z0-9_]{0,62}$".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 fn validate_http_url(key: &'static str, raw: &str) -> Result<Url, ConfigError> {
@@ -281,6 +397,11 @@ mod tests {
             slm_api_key: Some("slm-secret".into()),
             enable_investigations: true,
             enable_neon: false,
+            enable_clickhouse: false,
+            clickhouse_url: "http://127.0.0.1:8123".into(),
+            clickhouse_database: "nextsocops".into(),
+            clickhouse_user: "nextsocops".into(),
+            clickhouse_password: Some("ch-secret-pw".into()),
             web_build_dir: None,
         }
     }
@@ -294,8 +415,11 @@ mod tests {
         assert!(!rendered.contains("tvly-secret-token"));
         assert!(!rendered.contains("AIza-secret-token"));
         assert!(!rendered.contains("slm-secret"));
+        assert!(!rendered.contains("ch-secret-pw"));
         assert!(rendered.contains("tavily_api_key_set: true"));
+        assert!(rendered.contains("clickhouse_password_set: true"));
         assert!(rendered.contains("enable_neon: false"));
+        assert!(rendered.contains("enable_clickhouse: false"));
     }
 
     #[test]
@@ -377,6 +501,74 @@ mod tests {
             assert!(
                 validate_app_origin(bad).is_err(),
                 "expected invalid APP_ORIGIN for {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn clickhouse_config_defaults_and_validation() {
+        let lookup_from = |pairs: &[(&str, &str)]| {
+            let map: std::collections::HashMap<String, String> = pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect();
+            Config::from_lookup(move |k| map.get(k).cloned())
+        };
+
+        let def = lookup_from(&[("DATABASE_URL", "postgres://localhost/nextsocops")]).unwrap();
+        assert!(!def.enable_clickhouse);
+        assert_eq!(def.clickhouse_url, "http://127.0.0.1:8123");
+        assert_eq!(def.clickhouse_database, "nextsocops");
+        assert_eq!(def.clickhouse_user, "nextsocops");
+        assert_eq!(def.clickhouse_password, None);
+
+        let enabled = lookup_from(&[
+            ("DATABASE_URL", "postgres://localhost/nextsocops"),
+            ("ENABLE_CLICKHOUSE", "true"),
+            ("CLICKHOUSE_URL", "https://ch.internal:8443/"),
+            ("CLICKHOUSE_DB", "soc_lake_01"),
+            ("CLICKHOUSE_USER", "ingest"),
+            ("CLICKHOUSE_PASSWORD", "pw-123"),
+        ])
+        .unwrap();
+        assert!(enabled.enable_clickhouse);
+        assert_eq!(enabled.clickhouse_url, "https://ch.internal:8443");
+        assert_eq!(enabled.clickhouse_database, "soc_lake_01");
+        assert_eq!(enabled.clickhouse_user, "ingest");
+        assert_eq!(enabled.clickhouse_password.as_deref(), Some("pw-123"));
+
+        for bad_url in [
+            "http://user:pass@127.0.0.1:8123",
+            "http://user@127.0.0.1:8123",
+            "ftp://127.0.0.1:8123",
+            "http://127.0.0.1:8123?query=1",
+            "http://127.0.0.1:8123#frag",
+            "not-a-url",
+        ] {
+            let err = lookup_from(&[
+                ("DATABASE_URL", "postgres://localhost/nextsocops"),
+                ("CLICKHOUSE_URL", bad_url),
+            ]);
+            assert!(
+                matches!(err, Err(ConfigError::Invalid("CLICKHOUSE_URL", _))),
+                "expected invalid CLICKHOUSE_URL for {bad_url}"
+            );
+        }
+
+        for bad_db in [
+            "nextsocops; DROP TABLE findings",
+            "1starts_with_digit",
+            "bad-hyphen",
+            "bad.dot",
+            &"a".repeat(64),
+        ] {
+            let err = lookup_from(&[
+                ("DATABASE_URL", "postgres://localhost/nextsocops"),
+                ("CLICKHOUSE_DB", bad_db),
+            ]);
+            assert!(
+                matches!(err, Err(ConfigError::Invalid("CLICKHOUSE_DB", _))),
+                "expected invalid CLICKHOUSE_DB for {bad_db}"
             );
         }
     }
