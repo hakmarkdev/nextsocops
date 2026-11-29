@@ -135,7 +135,7 @@ Every phase and sub-bullet below maps to **one atomic Conventional Commit**. Che
   - Add `eval/test_score.py` covering prompt stripping, JSON/citation validation, conflict/escalation rules, percentiles, all 5 ablation arms, mock HTTP calls, and all 30 fixtures.
 - [x] `test(web): extract telemetry validation helpers with unit tests and expand Playwright E2E coverage`
   - Extract pure telemetry/ingest/UTC helpers into `web/src/lib/telemetry-utils.ts` with Vitest coverage and expand `web/tests/handoff.spec.ts` to 5 accessible E2E flows.
-- [ ] `docs(readme): polish root README with plain-English overview, hybrid architecture, quick start, and test guide`
+- [x] `docs(readme): polish root README with plain-English overview, hybrid architecture, quick start, and test guide`
   - Rewrite root `README.md` with clear problem overview, hybrid architecture, zero-API-key Quick Start, local demo accounts, offline SLM setup, Milestone 1 benchmark summary, test commands, and repository layout.
 - [ ] `chore(verify): complete Phase 7 final test coverage and end-to-end verification`
   - Run complete offline/mock suites and live-stack PostgreSQL + ClickHouse + Playwright verification with clean repository state.
