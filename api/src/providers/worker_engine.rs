@@ -1,9 +1,14 @@
 use crate::advisories::{
     is_confirming_cisa_kev_source, KevCache, KevLookupResult, KevStatus,
 };
+use crate::clickhouse::{ChInvestigationMetricRow, ChSourceRow, ClickHouseClient};
 use crate::config::Config;
 use crate::investigations::{
     StructuredQueryInputs, INVESTIGATION_NOTIFY_CHANNEL, MAX_RUNNING_PER_TEAM,
+};
+use crate::outbox::{
+    enqueue_outbox_tx, metric_outbox_payload, run_outbox_relay_loop, source_outbox_payload,
+    OutboxTopic,
 };
 use crate::providers::distil::{run_slm_draft, PROMPT_VERSION};
 use crate::providers::gemini::{
@@ -155,6 +160,24 @@ pub async fn run_worker_loop(
             }
         }
     });
+
+    // Independent ClickHouse outbox relay task when ClickHouse is enabled.
+    if config.enable_clickhouse {
+        match ClickHouseClient::from_config(&config) {
+            Ok(ch) => {
+                let outbox_pool = pool.clone();
+                tokio::spawn(async move {
+                    run_outbox_relay_loop(outbox_pool, ch).await;
+                });
+            }
+            Err(err) => {
+                tracing::error!(
+                    error_category = err.category(),
+                    "failed to initialize ClickHouse client for outbox relay"
+                );
+            }
+        }
+    }
 
     let semaphore = Arc::new(Semaphore::new(max_concurrency));
     let mut listener: Option<PgListener> = connect_listener(&pool).await;
@@ -415,12 +438,12 @@ pub async fn execute_job_with_endpoints(
         );
         finish_run(
             pool,
-            job.run_id,
-            job.lease_token,
+            &job,
             "failed",
             "failed",
             Some("requester_inactive"),
             &stage_outcomes,
+            RunMetricContext::early(run_started),
         )
         .await;
         return;
@@ -441,12 +464,12 @@ pub async fn execute_job_with_endpoints(
             stage_outcomes.insert("load_findings".into(), json!("db_error"));
             finish_run(
                 pool,
-                job.run_id,
-                job.lease_token,
+                &job,
                 "failed",
                 "failed",
                 Some("findings_load_error"),
                 &stage_outcomes,
+                RunMetricContext::early(run_started),
             )
             .await;
             return;
@@ -457,12 +480,12 @@ pub async fn execute_job_with_endpoints(
         stage_outcomes.insert("load_findings".into(), json!("no_linked_findings"));
         finish_run(
             pool,
-            job.run_id,
-            job.lease_token,
+            &job,
             "failed",
             "failed",
             Some("no_linked_findings"),
             &stage_outcomes,
+            RunMetricContext::early(run_started),
         )
         .await;
         return;
@@ -473,12 +496,12 @@ pub async fn execute_job_with_endpoints(
         stage_outcomes.insert("tavily".into(), json!("budget_exhausted"));
         finish_run(
             pool,
-            job.run_id,
-            job.lease_token,
+            &job,
             "failed",
             "failed",
             Some("budget_exhausted"),
             &stage_outcomes,
+            RunMetricContext::early(run_started),
         )
         .await;
         return;
@@ -615,12 +638,18 @@ pub async fn execute_job_with_endpoints(
             stage_outcomes.insert("persist_sources".into(), json!("db_error"));
             finish_run(
                 pool,
-                job.run_id,
-                job.lease_token,
+                &job,
                 "failed",
                 "failed",
                 Some("persistence_error"),
                 &stage_outcomes,
+                RunMetricContext {
+                    kev_status: structured_enrichment.kev_status.as_str(),
+                    applicability: None,
+                    source_count: sources.len() as u16,
+                    duration_ms: run_started.elapsed().as_millis() as u64,
+                    model_version: None,
+                },
             )
             .await;
             return;
@@ -638,12 +667,18 @@ pub async fn execute_job_with_endpoints(
         };
         finish_run(
             pool,
-            job.run_id,
-            job.lease_token,
+            &job,
             final_status,
             final_stage,
             Some("budget_exhausted"),
             &stage_outcomes,
+            RunMetricContext {
+                kev_status: structured_enrichment.kev_status.as_str(),
+                applicability: None,
+                source_count: sources.len() as u16,
+                duration_ms: run_started.elapsed().as_millis() as u64,
+                model_version: None,
+            },
         )
         .await;
         return;
@@ -692,12 +727,18 @@ pub async fn execute_job_with_endpoints(
             };
             finish_run(
                 pool,
-                job.run_id,
-                job.lease_token,
+                &job,
                 final_status,
                 final_stage,
                 Some(reason),
                 &stage_outcomes,
+                RunMetricContext {
+                    kev_status: structured_enrichment.kev_status.as_str(),
+                    applicability: None,
+                    source_count: sources.len() as u16,
+                    duration_ms: run_started.elapsed().as_millis() as u64,
+                    model_version: Some(&config.slm_model),
+                },
             )
             .await;
             return;
@@ -729,12 +770,18 @@ pub async fn execute_job_with_endpoints(
             tracing::error!(run_id = %job.run_id, error = %err, "database error persisting draft");
             finish_run(
                 pool,
-                job.run_id,
-                job.lease_token,
+                &job,
                 "failed",
                 "failed",
                 Some("persistence_error"),
                 &stage_outcomes,
+                RunMetricContext {
+                    kev_status: structured_enrichment.kev_status.as_str(),
+                    applicability: Some(draft.applicability.as_str()),
+                    source_count: sources.len() as u16,
+                    duration_ms: run_started.elapsed().as_millis() as u64,
+                    model_version: Some(&config.slm_model),
+                },
             )
             .await;
             return;
@@ -863,54 +910,36 @@ pub async fn execute_job_with_endpoints(
         }
     };
 
-    match sqlx::query(
-        r#"
-        UPDATE investigation_runs
-        SET status = $1,
-            stage = 'finished',
-            review_recommendation = $2,
-            critique = $3,
-            stage_outcomes = $4,
-            failure_reason = $5,
-            finished_at = NOW()
-        WHERE id = $6 AND lease_token = $7 AND status = 'running'
-        "#,
+    let metric_ctx = RunMetricContext {
+        kev_status: structured_enrichment.kev_status.as_str(),
+        applicability: Some(draft.applicability.as_str()),
+        source_count: sources.len() as u16,
+        duration_ms: run_started.elapsed().as_millis() as u64,
+        model_version: Some(&config.slm_model),
+    };
+
+    if finalize_run_tx(
+        pool,
+        &job,
+        final_status,
+        "finished",
+        Some(recommendation.as_str()),
+        critique_val,
+        failure_reason,
+        &stage_outcomes,
+        metric_ctx,
     )
-    .bind(final_status)
-    .bind(recommendation.as_str())
-    .bind(critique_val)
-    .bind(Value::Object(stage_outcomes))
-    .bind(failure_reason)
-    .bind(job.run_id)
-    .bind(job.lease_token)
-    .execute(pool)
     .await
     {
-        Ok(res) if res.rows_affected() == 0 => {
-            tracing::warn!(
-                run_id = %job.run_id,
-                stage = "finished",
-                "lease lost before final run update"
-            );
-        }
-        Ok(_) => {
-            log_stage_telemetry(
-                job.run_id,
-                "finished",
-                final_status,
-                run_started.elapsed(),
-                Some(&config.slm_model),
-                0,
-                failure_reason,
-            );
-        }
-        Err(err) => {
-            tracing::error!(
-                run_id = %job.run_id,
-                error = %err,
-                "database error on final investigation run update"
-            );
-        }
+        log_stage_telemetry(
+            job.run_id,
+            "finished",
+            final_status,
+            run_started.elapsed(),
+            Some(&config.slm_model),
+            0,
+            failure_reason,
+        );
     }
 }
 
@@ -1132,29 +1161,30 @@ pub async fn persist_sources_and_enrichment(
 ) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
 
-    let res = sqlx::query(
+    let team_id: Option<Uuid> = sqlx::query_scalar(
         r#"
         UPDATE investigation_runs
         SET stage = 'slm_draft',
             enrichment = $1,
             stage_outcomes = $2
         WHERE id = $3 AND lease_token = $4 AND status = 'running'
+        RETURNING team_id
         "#,
     )
     .bind(enrichment)
     .bind(Value::Object(stage_outcomes.clone()))
     .bind(run_id)
     .bind(lease_token)
-    .execute(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await?;
 
-    if res.rows_affected() == 0 {
+    let Some(team_id) = team_id else {
         tx.rollback().await?;
         return Ok(false);
-    }
+    };
 
     for s in sources {
-        sqlx::query(
+        let res = sqlx::query(
             r#"
             INSERT INTO investigation_sources (run_id, source_id, url, title, excerpt, retrieved_at, advisory_class)
             VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -1170,6 +1200,26 @@ pub async fn persist_sources_and_enrichment(
         .bind(&s.advisory_class)
         .execute(&mut *tx)
         .await?;
+
+        if res.rows_affected() > 0 {
+            enqueue_outbox_tx(
+                &mut tx,
+                OutboxTopic::InvestigationSource,
+                team_id,
+                run_id,
+                &source_outbox_payload(&ChSourceRow {
+                    team_id,
+                    run_id,
+                    source_id: s.source_id.clone(),
+                    url: s.url.clone(),
+                    title: s.title.clone(),
+                    excerpt: s.excerpt.clone(),
+                    retrieved_at: s.retrieved_at,
+                    advisory_class: s.advisory_class.clone(),
+                }),
+            )
+            .await?;
+        }
     }
 
     tx.commit().await?;
@@ -1207,54 +1257,161 @@ async fn persist_draft(
     Ok(res.rows_affected() > 0)
 }
 
+struct RunMetricContext<'a> {
+    kev_status: &'a str,
+    applicability: Option<&'a str>,
+    source_count: u16,
+    duration_ms: u64,
+    model_version: Option<&'a str>,
+}
+
+impl<'a> RunMetricContext<'a> {
+    fn early(run_started: Instant) -> Self {
+        Self {
+            kev_status: "unverified",
+            applicability: None,
+            source_count: 0,
+            duration_ms: run_started.elapsed().as_millis() as u64,
+            model_version: None,
+        }
+    }
+}
+
 async fn finish_run(
     pool: &PgPool,
-    run_id: Uuid,
-    lease_token: Uuid,
+    job: &ClaimedJob,
     status: &str,
     stage: &str,
     failure_reason: Option<&str>,
     stage_outcomes: &Map<String, Value>,
+    metric: RunMetricContext<'_>,
 ) -> bool {
-    match sqlx::query(
+    finalize_run_tx(
+        pool,
+        job,
+        status,
+        stage,
+        None,
+        None,
+        failure_reason,
+        stage_outcomes,
+        metric,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finalize_run_tx(
+    pool: &PgPool,
+    job: &ClaimedJob,
+    status: &str,
+    stage: &str,
+    review_recommendation: Option<&str>,
+    critique: Option<Value>,
+    failure_reason: Option<&str>,
+    stage_outcomes: &Map<String, Value>,
+    metric: RunMetricContext<'_>,
+) -> bool {
+    let mut tx = match pool.begin().await {
+        Ok(tx) => tx,
+        Err(err) => {
+            tracing::error!(
+                run_id = %job.run_id,
+                stage = stage,
+                error = %err,
+                "database error starting finalize_run_tx"
+            );
+            return false;
+        }
+    };
+
+    let finished_at: Option<DateTime<Utc>> = match sqlx::query_scalar(
         r#"
         UPDATE investigation_runs
         SET status = $1,
             stage = $2,
-            failure_reason = $3,
-            stage_outcomes = $4,
+            review_recommendation = COALESCE($3, review_recommendation),
+            critique = COALESCE($4, critique),
+            stage_outcomes = $5,
+            failure_reason = $6,
             finished_at = NOW()
-        WHERE id = $5 AND lease_token = $6 AND status = 'running'
+        WHERE id = $7 AND lease_token = $8 AND status = 'running'
+        RETURNING finished_at
         "#,
     )
     .bind(status)
     .bind(stage)
-    .bind(failure_reason)
+    .bind(review_recommendation)
+    .bind(critique)
     .bind(Value::Object(stage_outcomes.clone()))
-    .bind(run_id)
-    .bind(lease_token)
-    .execute(pool)
+    .bind(failure_reason)
+    .bind(job.run_id)
+    .bind(job.lease_token)
+    .fetch_optional(&mut *tx)
     .await
     {
-        Ok(res) if res.rows_affected() == 0 => {
-            tracing::warn!(
-                run_id = %run_id,
-                stage = stage,
-                "lease lost before finish_run update"
-            );
-            false
-        }
-        Ok(_) => true,
+        Ok(ts) => ts,
         Err(err) => {
             tracing::error!(
-                run_id = %run_id,
+                run_id = %job.run_id,
                 stage = stage,
                 error = %err,
-                "database error in finish_run"
+                "database error in finalize_run_tx"
             );
-            false
+            return false;
         }
+    };
+
+    let Some(finished_at) = finished_at else {
+        tracing::warn!(
+            run_id = %job.run_id,
+            stage = stage,
+            "lease lost before finalize_run_tx update"
+        );
+        return false;
+    };
+
+    if let Err(err) = enqueue_outbox_tx(
+        &mut tx,
+        OutboxTopic::InvestigationMetric,
+        job.team_id,
+        job.run_id,
+        &metric_outbox_payload(&ChInvestigationMetricRow {
+            team_id: job.team_id,
+            run_id: job.run_id,
+            case_id: job.case_id,
+            status: status.to_string(),
+            review_recommendation: review_recommendation.map(ToString::to_string),
+            kev_status: metric.kev_status.to_string(),
+            applicability: metric.applicability.map(ToString::to_string),
+            source_count: metric.source_count,
+            duration_ms: metric.duration_ms,
+            model_version: metric.model_version.map(ToString::to_string),
+            finished_at,
+        }),
+    )
+    .await
+    {
+        tracing::error!(
+            run_id = %job.run_id,
+            stage = stage,
+            error = %err,
+            "database error enqueueing investigation metric outbox"
+        );
+        return false;
     }
+
+    if let Err(err) = tx.commit().await {
+        tracing::error!(
+            run_id = %job.run_id,
+            stage = stage,
+            error = %err,
+            "database error committing finalize_run_tx"
+        );
+        return false;
+    }
+
+    true
 }
 
 pub fn remaining_stage_timeout(deadline: Instant, stage_cap: Duration) -> Option<Duration> {

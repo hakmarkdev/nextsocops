@@ -1,6 +1,10 @@
 use chrono::{Duration, Utc};
 use clap::Parser;
+use nextsocops_api::clickhouse::ChFindingRow;
 use nextsocops_api::db;
+use nextsocops_api::outbox::{
+    enqueue_outbox_tx, finding_outbox_payload, insert_case_event_with_outbox_tx, OutboxTopic,
+};
 use serde_json::json;
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -191,6 +195,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )
                 .into());
             }
+        } else {
+            enqueue_outbox_tx(
+                &mut tx,
+                OutboxTopic::Finding,
+                team_id,
+                fid,
+                &finding_outbox_payload(&ChFindingRow {
+                    team_id,
+                    id: fid,
+                    source_label: f.source_label.to_string(),
+                    observed_at: observed,
+                    summary: f.summary.to_string(),
+                    source_reference: f.source_reference.map(ToString::to_string),
+                    cve_id: f.cve_id.map(ToString::to_string),
+                    created_by: analyst_a,
+                    created_at: observed,
+                }),
+            )
+            .await?;
         }
     }
 
@@ -229,37 +252,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .into());
             }
         } else {
-            sqlx::query(
-                r#"
-                INSERT INTO case_events (id, team_id, case_id, actor_id, event_type, details, created_at)
-                VALUES ($1, $2, $3, $4, 'case_created', $5, NOW())
-                "#,
+            insert_case_event_with_outbox_tx(
+                &mut tx,
+                team_id,
+                cid,
+                analyst_a,
+                None,
+                "case_created",
+                &json!({ "priority": c.priority, "seeded": true }),
+                None,
             )
-            .bind(Uuid::new_v4())
-            .bind(team_id)
-            .bind(cid)
-            .bind(analyst_a)
-            .bind(json!({ "priority": c.priority, "seeded": true }))
-            .execute(&mut *tx)
             .await?;
 
             if let Some(assignee_id) = assignee {
-                sqlx::query(
-                    r#"
-                    INSERT INTO case_events (id, team_id, case_id, actor_id, event_type, details, created_at)
-                    VALUES ($1, $2, $3, $4, 'case_assigned', $5, NOW())
-                    "#,
+                insert_case_event_with_outbox_tx(
+                    &mut tx,
+                    team_id,
+                    cid,
+                    analyst_a,
+                    None,
+                    "case_assigned",
+                    &json!({
+                        "previous_assignee_id": null,
+                        "assignee_id": assignee_id,
+                        "seeded": true
+                    }),
+                    None,
                 )
-                .bind(Uuid::new_v4())
-                .bind(team_id)
-                .bind(cid)
-                .bind(analyst_a)
-                .bind(json!({
-                    "previous_assignee_id": null,
-                    "assignee_id": assignee_id,
-                    "seeded": true
-                }))
-                .execute(&mut *tx)
                 .await?;
             }
         }
@@ -281,18 +300,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?;
 
             if linked.rows_affected() > 0 {
-                sqlx::query(
-                    r#"
-                    INSERT INTO case_events (id, team_id, case_id, actor_id, event_type, details, created_at)
-                    VALUES ($1, $2, $3, $4, 'finding_linked', $5, NOW())
-                    "#,
+                insert_case_event_with_outbox_tx(
+                    &mut tx,
+                    team_id,
+                    cid,
+                    analyst_a,
+                    None,
+                    "finding_linked",
+                    &json!({ "finding_id": fid, "seeded": true }),
+                    None,
                 )
-                .bind(Uuid::new_v4())
-                .bind(team_id)
-                .bind(cid)
-                .bind(analyst_a)
-                .bind(json!({ "finding_id": fid, "seeded": true }))
-                .execute(&mut *tx)
                 .await?;
             }
         }

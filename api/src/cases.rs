@@ -1,7 +1,11 @@
 use crate::auth::{AnalystCsrfUser, AuthUser, MemberRole};
+use crate::clickhouse::ChFindingRow;
 use crate::models::{
     compute_handoff_state, ApiError, ApiJson, ApiPath, ApiQuery, CaseDetailResponse,
     CaseEventView, CaseListItem, CaseStatus, FindingView, MemberSummary, Priority,
+};
+use crate::outbox::{
+    enqueue_outbox_tx, finding_outbox_payload, insert_case_event_with_outbox_tx, OutboxTopic,
 };
 use crate::schemas::{
     decode_case_cursor, decode_finding_cursor, encode_case_cursor, encode_finding_cursor,
@@ -238,19 +242,17 @@ async fn create_case(
     let created_at: DateTime<Utc> = ts_row.try_get("created_at")?;
     let updated_at: DateTime<Utc> = ts_row.try_get("updated_at")?;
 
-    sqlx::query(
-        r#"
-        INSERT INTO case_events (id, team_id, case_id, actor_id, event_type, details, created_at)
-        VALUES ($1, $2, $3, $4, 'case_created', $5, $6)
-        "#,
+    let created_details = json!({ "priority": body.priority.as_str() });
+    insert_case_event_with_outbox_tx(
+        &mut tx,
+        user.team_id,
+        case_id,
+        user.member_id,
+        None,
+        "case_created",
+        &created_details,
+        Some(created_at),
     )
-    .bind(Uuid::new_v4())
-    .bind(user.team_id)
-    .bind(case_id)
-    .bind(user.member_id)
-    .bind(json!({ "priority": body.priority.as_str() }))
-    .bind(created_at)
-    .execute(&mut *tx)
     .await?;
 
     tx.commit().await?;
@@ -458,19 +460,16 @@ async fn update_case(
             CaseStatus::Closed => "case_closed",
             CaseStatus::Open => "case_reopened",
         };
-        sqlx::query(
-            r#"
-            INSERT INTO case_events (id, team_id, case_id, actor_id, event_type, details, created_at)
-            VALUES ($1, $2, $3, $4, $5, '{}'::jsonb, $6)
-            "#,
+        insert_case_event_with_outbox_tx(
+            &mut tx,
+            user.team_id,
+            case_id,
+            user.member_id,
+            None,
+            event_type,
+            &json!({}),
+            Some(new_updated_at),
         )
-        .bind(Uuid::new_v4())
-        .bind(user.team_id)
-        .bind(case_id)
-        .bind(user.member_id)
-        .bind(event_type)
-        .bind(new_updated_at)
-        .execute(&mut *tx)
         .await?;
 
         new_updated_at
@@ -556,22 +555,20 @@ async fn update_assignee(
     .fetch_one(&mut *tx)
     .await?;
 
-    sqlx::query(
-        r#"
-        INSERT INTO case_events (id, team_id, case_id, actor_id, event_type, details, created_at)
-        VALUES ($1, $2, $3, $4, 'case_assigned', $5, $6)
-        "#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(user.team_id)
-    .bind(case_id)
-    .bind(user.member_id)
-    .bind(json!({
+    let assign_details = json!({
         "previous_assignee_id": current_assignee_id,
         "assignee_id": body.assignee_id
-    }))
-    .bind(updated_at)
-    .execute(&mut *tx)
+    });
+    insert_case_event_with_outbox_tx(
+        &mut tx,
+        user.team_id,
+        case_id,
+        user.member_id,
+        None,
+        "case_assigned",
+        &assign_details,
+        Some(updated_at),
+    )
     .await?;
 
     tx.commit().await?;
@@ -591,6 +588,7 @@ async fn create_finding(
     let valid = body.validate()?;
     let id = Uuid::new_v4();
 
+    let mut tx = state.db.begin().await?;
     let ts_row = sqlx::query(
         r#"
         INSERT INTO findings (id, team_id, source_label, observed_at, summary, source_reference, cve_id, created_by, created_at)
@@ -606,11 +604,32 @@ async fn create_finding(
     .bind(&valid.source_reference)
     .bind(&valid.cve_id)
     .bind(user.member_id)
-    .fetch_one(&state.db)
+    .fetch_one(&mut *tx)
     .await?;
 
     let observed_at: DateTime<Utc> = ts_row.try_get("observed_at")?;
     let created_at: DateTime<Utc> = ts_row.try_get("created_at")?;
+
+    enqueue_outbox_tx(
+        &mut tx,
+        OutboxTopic::Finding,
+        user.team_id,
+        id,
+        &finding_outbox_payload(&ChFindingRow {
+            team_id: user.team_id,
+            id,
+            source_label: valid.source_label.clone(),
+            observed_at,
+            summary: valid.summary.clone(),
+            source_reference: valid.source_reference.clone(),
+            cve_id: valid.cve_id.clone(),
+            created_by: user.member_id,
+            created_at,
+        }),
+    )
+    .await?;
+
+    tx.commit().await?;
 
     Ok((
         StatusCode::CREATED,
@@ -743,19 +762,17 @@ async fn link_finding(
         .fetch_one(&mut *tx)
         .await?;
 
-        sqlx::query(
-            r#"
-            INSERT INTO case_events (id, team_id, case_id, actor_id, event_type, details, created_at)
-            VALUES ($1, $2, $3, $4, 'finding_linked', $5, $6)
-            "#,
+        let details = json!({ "finding_id": finding_id });
+        insert_case_event_with_outbox_tx(
+            &mut tx,
+            user.team_id,
+            case_id,
+            user.member_id,
+            None,
+            "finding_linked",
+            &details,
+            Some(updated_at),
         )
-        .bind(Uuid::new_v4())
-        .bind(user.team_id)
-        .bind(case_id)
-        .bind(user.member_id)
-        .bind(json!({ "finding_id": finding_id }))
-        .bind(updated_at)
-        .execute(&mut *tx)
         .await?;
     }
 
@@ -804,19 +821,17 @@ async fn detach_finding(
         .fetch_one(&mut *tx)
         .await?;
 
-        sqlx::query(
-            r#"
-            INSERT INTO case_events (id, team_id, case_id, actor_id, event_type, details, created_at)
-            VALUES ($1, $2, $3, $4, 'finding_detached', $5, $6)
-            "#,
+        let details = json!({ "finding_id": finding_id });
+        insert_case_event_with_outbox_tx(
+            &mut tx,
+            user.team_id,
+            case_id,
+            user.member_id,
+            None,
+            "finding_detached",
+            &details,
+            Some(updated_at),
         )
-        .bind(Uuid::new_v4())
-        .bind(user.team_id)
-        .bind(case_id)
-        .bind(user.member_id)
-        .bind(json!({ "finding_id": finding_id }))
-        .bind(updated_at)
-        .execute(&mut *tx)
         .await?;
     }
 

@@ -40,6 +40,16 @@ pub enum KevStatus {
     Unverified,
 }
 
+impl KevStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            KevStatus::Listed => "listed",
+            KevStatus::NotListedAsOfCheck => "not_listed_as_of_check",
+            KevStatus::Unverified => "unverified",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KevEntry {
     #[serde(rename = "cveID")]

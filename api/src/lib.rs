@@ -7,6 +7,7 @@ pub mod db;
 pub mod handoffs;
 pub mod investigations;
 pub mod models;
+pub mod outbox;
 pub mod providers;
 pub mod schemas;
 

@@ -4,6 +4,7 @@ use crate::models::{
     compute_handoff_state, AcknowledgmentResponse, ApiError, ApiJson, ApiPath, ApiQuery,
     FindingView, HandoffCitationView, HandoffRevisionView,
 };
+use crate::outbox::insert_case_event_with_outbox_tx;
 use crate::schemas::{
     canonical_handoff_digest, CitationInput, PublishHandoffRequest, StoredHandoffPayload,
 };
@@ -495,20 +496,16 @@ async fn publish_handoff(
         .execute(&mut *tx)
         .await?;
 
-    sqlx::query(
-        r#"
-        INSERT INTO case_events (id, team_id, case_id, actor_id, revision, event_type, details, created_at)
-        VALUES ($1, $2, $3, $4, $5, 'handoff_published', $6, $7)
-        "#,
+    insert_case_event_with_outbox_tx(
+        &mut tx,
+        user.team_id,
+        case_id,
+        user.member_id,
+        Some(next_rev),
+        "handoff_published",
+        &json!({ "recipient_id": body.recipient_id }),
+        Some(published_at),
     )
-    .bind(Uuid::new_v4())
-    .bind(user.team_id)
-    .bind(case_id)
-    .bind(user.member_id)
-    .bind(next_rev)
-    .bind(json!({ "recipient_id": body.recipient_id }))
-    .bind(published_at)
-    .execute(&mut *tx)
     .await?;
 
     let view = load_revision_view(
@@ -615,19 +612,16 @@ async fn acknowledge_handoff(
                 .execute(&mut *tx)
                 .await?;
 
-            sqlx::query(
-                r#"
-                INSERT INTO case_events (id, team_id, case_id, actor_id, revision, event_type, details, created_at)
-                VALUES ($1, $2, $3, $4, $5, 'handoff_acknowledged', '{}'::jsonb, $6)
-                "#,
+            insert_case_event_with_outbox_tx(
+                &mut tx,
+                user.team_id,
+                case_id,
+                user.member_id,
+                Some(revision),
+                "handoff_acknowledged",
+                &json!({}),
+                Some(stored_ack_at),
             )
-            .bind(Uuid::new_v4())
-            .bind(user.team_id)
-            .bind(case_id)
-            .bind(user.member_id)
-            .bind(revision)
-            .bind(stored_ack_at)
-            .execute(&mut *tx)
             .await?;
 
             tx.commit().await?;
