@@ -1,3 +1,4 @@
+pub mod advisories;
 pub mod auth;
 pub mod cases;
 pub mod config;
@@ -5,6 +6,7 @@ pub mod db;
 pub mod handoffs;
 pub mod investigations;
 pub mod models;
+pub mod providers;
 pub mod schemas;
 
 use axum::extract::State;
