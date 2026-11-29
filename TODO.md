@@ -76,7 +76,7 @@ Every phase and sub-bullet below maps to **one atomic Conventional Commit**. Che
 
 - [ ] `feat(slm): train and export expanded-schema distil SLM for full investigation drafts`
   - Extend Milestone 1 pipeline to train one expanded-schema distil SLM (`applicability`, `observations`, `hypotheses`, `unknowns`, `suggested_verification_actions` grounded in snippet IDs) and verify local `llama-server` (`-c 4096 -np 1`) output against the frozen schema.
-- [ ] `feat(db): add 0002_investigations.sql migration for runs, leases, and sources`
+- [x] `feat(db): add 0002_investigations.sql migration for runs, leases, and sources`
   - Create `api/migrations/0002_investigations.sql` with `investigation_runs` (`lease_token`, `lease_expires_at`, `enrichment`, `draft`, `review_recommendation`, `critique`, `stage_outcomes`, `failure_reason`, unique `(case_id, request_id)`) and `investigation_sources` (`https://` URL check).
 - [ ] `feat(investigations): implement investigation submission, queue caps, and status API`
   - Implement `api/src/investigations.rs`: `POST /api/cases/{id}/investigations` (`202` with replay idempotency and server-side query preview verification), `GET /api/cases/{id}/investigations/{run_id}`, team lock enforcing max 2 `running` + 10 `queued` (`429`), and PostgreSQL `LISTEN/NOTIFY`.
