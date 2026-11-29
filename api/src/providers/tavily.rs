@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::time::Duration;
 
-const TAVILY_SEARCH_URL: &str = "https://api.tavily.com/search";
+pub const TAVILY_SEARCH_URL: &str = "https://api.tavily.com/search";
 const MAX_EXCERPT_CHARS: usize = 1500;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -17,6 +17,24 @@ pub struct RetrievedSource {
     pub excerpt: String,
     pub retrieved_at: DateTime<Utc>,
     pub advisory_class: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct TavilySearchReport {
+    pub sources: Vec<RetrievedSource>,
+    pub total_requests: usize,
+    pub succeeded_requests: usize,
+    pub failed_requests: usize,
+}
+
+impl TavilySearchReport {
+    pub fn outcome_label(&self) -> &'static str {
+        if self.failed_requests == 0 {
+            "ok"
+        } else {
+            "partial"
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -52,32 +70,41 @@ pub async fn search_advisories(
     primary_query: &str,
     cve_id: Option<&str>,
     timeout: Duration,
-) -> Result<Vec<RetrievedSource>, String> {
+) -> Result<TavilySearchReport, &'static str> {
+    search_advisories_with_url(http, TAVILY_SEARCH_URL, api_key, primary_query, cve_id, timeout)
+        .await
+}
+
+pub async fn search_advisories_with_url(
+    http: &reqwest::Client,
+    endpoint_url: &str,
+    api_key: &str,
+    primary_query: &str,
+    cve_id: Option<&str>,
+    timeout: Duration,
+) -> Result<TavilySearchReport, &'static str> {
     let mut queries = vec![primary_query.to_string()];
-    if let Some(cve) = cve_id {
+    if let Some(cve) = cve_id.map(str::trim).filter(|s| !s.is_empty()) {
         queries.push(format!("{cve} NVD CISA KEV"));
         queries.push(format!("{cve} Ubuntu Red Hat Debian vendor advisory fixed"));
     }
     queries.truncate(3);
 
-    let futs = queries
-        .iter()
-        .map(|q| run_single_search(http, api_key, q, timeout));
+    let total_requests = queries.len();
     let results = match queries.len() {
-        1 => vec![run_single_search(http, api_key, &queries[0], timeout).await],
+        1 => vec![run_single_search(http, endpoint_url, api_key, &queries[0], timeout).await],
         2 => {
             let (a, b) = tokio::join!(
-                run_single_search(http, api_key, &queries[0], timeout),
-                run_single_search(http, api_key, &queries[1], timeout)
+                run_single_search(http, endpoint_url, api_key, &queries[0], timeout),
+                run_single_search(http, endpoint_url, api_key, &queries[1], timeout)
             );
             vec![a, b]
         }
         _ => {
-            let _ = futs;
             let (a, b, c) = tokio::join!(
-                run_single_search(http, api_key, &queries[0], timeout),
-                run_single_search(http, api_key, &queries[1], timeout),
-                run_single_search(http, api_key, &queries[2], timeout)
+                run_single_search(http, endpoint_url, api_key, &queries[0], timeout),
+                run_single_search(http, endpoint_url, api_key, &queries[1], timeout),
+                run_single_search(http, endpoint_url, api_key, &queries[2], timeout)
             );
             vec![a, b, c]
         }
@@ -86,17 +113,19 @@ pub async fn search_advisories(
     let now = Utc::now();
     let mut seen_urls = HashSet::new();
     let mut sources = Vec::new();
-    let mut any_ok = false;
+    let mut succeeded_requests = 0usize;
+    let mut failed_requests = 0usize;
 
     for res in results {
         match res {
             Ok(items) => {
-                any_ok = true;
+                succeeded_requests += 1;
                 for item in items {
-                    if !is_allowed_advisory_url(&item.url) {
+                    let trimmed_url = item.url.trim();
+                    if !is_allowed_advisory_url(trimmed_url) {
                         continue;
                     }
-                    if !seen_urls.insert(item.url.clone()) {
+                    if !seen_urls.insert(trimmed_url.to_string()) {
                         continue;
                     }
                     let idx = sources.len() + 1;
@@ -104,8 +133,8 @@ pub async fn search_advisories(
                     let excerpt = truncate_chars(item.content.trim(), MAX_EXCERPT_CHARS);
                     sources.push(RetrievedSource {
                         source_id: format!("V{idx}"),
-                        advisory_class: classify_advisory_url(&item.url).to_string(),
-                        url: item.url,
+                        advisory_class: classify_advisory_url(trimmed_url).to_string(),
+                        url: trimmed_url.to_string(),
                         title: if title.is_empty() {
                             format!("Advisory V{idx}")
                         } else {
@@ -116,24 +145,31 @@ pub async fn search_advisories(
                     });
                 }
             }
-            Err(err) => {
-                tracing::warn!(error = %err, "tavily search call failed");
+            Err(err_category) => {
+                failed_requests += 1;
+                tracing::warn!(error_category = err_category, "tavily search call failed");
             }
         }
     }
 
-    if !any_ok {
-        return Err("all_tavily_requests_failed".to_string());
+    if succeeded_requests == 0 {
+        return Err("all_tavily_requests_failed");
     }
-    Ok(sources)
+    Ok(TavilySearchReport {
+        sources,
+        total_requests,
+        succeeded_requests,
+        failed_requests,
+    })
 }
 
 async fn run_single_search(
     http: &reqwest::Client,
+    endpoint_url: &str,
     api_key: &str,
     query: &str,
     timeout: Duration,
-) -> Result<Vec<TavilyResultItem>, String> {
+) -> Result<Vec<TavilyResultItem>, &'static str> {
     let payload = TavilyRequest {
         api_key,
         query,
@@ -144,21 +180,34 @@ async fn run_single_search(
     };
 
     let resp = http
-        .post(TAVILY_SEARCH_URL)
+        .post(endpoint_url)
         .timeout(timeout)
         .json(&payload)
         .send()
         .await
-        .map_err(|e| format!("tavily_network_error: {e}"))?;
+        .map_err(|e| {
+            let clean = e.without_url();
+            if clean.is_timeout() {
+                "tavily_timeout"
+            } else if clean.is_connect() {
+                "tavily_connect_error"
+            } else {
+                "tavily_network_error"
+            }
+        })?;
 
-    if !resp.status().is_success() {
-        return Err(format!("tavily_http_{}", resp.status().as_u16()));
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(if status.as_u16() == 429 {
+            "tavily_rate_limited"
+        } else if status.is_server_error() {
+            "tavily_http_5xx"
+        } else {
+            "tavily_http_4xx"
+        });
     }
 
-    let body: TavilyResponse = resp
-        .json()
-        .await
-        .map_err(|e| format!("tavily_parse_error: {e}"))?;
+    let body: TavilyResponse = resp.json().await.map_err(|_| "tavily_parse_error")?;
     Ok(body.results)
 }
 

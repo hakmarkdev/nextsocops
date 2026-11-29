@@ -9,12 +9,21 @@ CREATE TABLE investigation_runs (
     request_digest TEXT NOT NULL,
     query_inputs JSONB NOT NULL,
     approved_query TEXT NOT NULL CHECK (char_length(approved_query) BETWEEN 1 AND 300),
-    selected_finding_ids UUID[] NOT NULL,
+    selected_finding_ids UUID[] NOT NULL CHECK (cardinality(selected_finding_ids) BETWEEN 1 AND 20),
     request_deeper_review BOOLEAN NOT NULL DEFAULT FALSE,
     status TEXT NOT NULL DEFAULT 'queued' CHECK (
         status IN ('queued', 'running', 'complete', 'needs_review', 'failed')
     ),
-    stage TEXT NOT NULL DEFAULT 'queued',
+    stage TEXT NOT NULL DEFAULT 'queued' CHECK (
+        stage IN (
+            'queued',
+            'retrieve_sources',
+            'slm_draft',
+            'route_and_critique',
+            'finished',
+            'failed'
+        )
+    ),
     lease_token UUID,
     lease_expires_at TIMESTAMPTZ,
     enrichment JSONB,
@@ -35,6 +44,7 @@ CREATE TABLE investigation_runs (
     started_at TIMESTAMPTZ,
     finished_at TIMESTAMPTZ,
     UNIQUE (case_id, request_id),
+    CHECK (status <> 'running' OR (lease_token IS NOT NULL AND lease_expires_at IS NOT NULL)),
     FOREIGN KEY (team_id, case_id) REFERENCES cases(team_id, id) ON DELETE CASCADE,
     FOREIGN KEY (team_id, requester_id) REFERENCES members(team_id, id)
 );

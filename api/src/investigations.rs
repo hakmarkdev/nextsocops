@@ -1,16 +1,16 @@
-use crate::auth::{require_analyst, require_csrf_and_origin, AuthUser};
-use crate::models::ApiError;
+use crate::auth::{AnalystCsrfUser, AuthUser};
+use crate::models::{ApiError, ApiJson, ApiPath};
 use crate::schemas::is_valid_cve_id;
 use crate::AppState;
-use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::State;
+use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 
 pub const MAX_RUNNING_PER_TEAM: i64 = 2;
@@ -52,6 +52,32 @@ pub struct StructuredQueryInputs {
     pub cve_id: Option<String>,
     pub topic_id: Option<String>,
     pub product_slug: Option<String>,
+}
+
+impl StructuredQueryInputs {
+    /// Trims whitespace and coerces empty strings to `None`.
+    pub fn normalize(&self) -> Self {
+        Self {
+            cve_id: self
+                .cve_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string),
+            topic_id: self
+                .topic_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string),
+            product_slug: self
+                .product_slug
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -110,21 +136,10 @@ pub struct InvestigationRunView {
 /// Deterministically constructs the exact outbound public search query from structured inputs.
 /// Rejects arbitrary free-text queries, invalid CVE IDs, or unknown topic/product slugs.
 pub fn build_public_query(inputs: &StructuredQueryInputs) -> Result<String, ApiError> {
-    let cve = inputs
-        .cve_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let topic = inputs
-        .topic_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let product = inputs
-        .product_slug
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let norm = inputs.normalize();
+    let cve = norm.cve_id.as_deref();
+    let topic = norm.topic_id.as_deref();
+    let product = norm.product_slug.as_deref();
 
     if let Some(cve_id) = cve {
         if !is_valid_cve_id(cve_id) {
@@ -177,11 +192,24 @@ fn lookup_product(slug: &str) -> Result<&'static str, ApiError> {
 
 pub fn canonical_investigation_digest(
     selected_finding_ids: &[Uuid],
+    normalized_inputs: &StructuredQueryInputs,
     approved_query: &str,
     request_deeper_review: bool,
 ) -> String {
+    let mut query_map: BTreeMap<&str, serde_json::Value> = BTreeMap::new();
+    query_map.insert("cve_id", serde_json::json!(normalized_inputs.cve_id));
+    query_map.insert(
+        "product_slug",
+        serde_json::json!(normalized_inputs.product_slug),
+    );
+    query_map.insert("topic_id", serde_json::json!(normalized_inputs.topic_id));
+
     let mut root: BTreeMap<&str, serde_json::Value> = BTreeMap::new();
     root.insert("approved_query", serde_json::json!(approved_query));
+    root.insert(
+        "query_inputs",
+        serde_json::to_value(query_map).expect("serializable query_inputs"),
+    );
     root.insert(
         "request_deeper_review",
         serde_json::json!(request_deeper_review),
@@ -197,14 +225,10 @@ pub fn canonical_investigation_digest(
 
 async fn start_investigation(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    user: AuthUser,
-    Path(case_id): Path<Uuid>,
-    Json(body): Json<StartInvestigationRequest>,
+    AnalystCsrfUser(user): AnalystCsrfUser,
+    ApiPath(case_id): ApiPath<Uuid>,
+    ApiJson(body): ApiJson<StartInvestigationRequest>,
 ) -> Result<(StatusCode, Json<StartInvestigationResponse>), ApiError> {
-    require_csrf_and_origin(&headers, &state.config.app_origin, &user.csrf_token)?;
-    require_analyst(&user)?;
-
     if !state.config.enable_investigations {
         return Err(ApiError::Conflict("investigations_disabled"));
     }
@@ -215,7 +239,17 @@ async fn start_investigation(
         ));
     }
 
-    let expected_query = build_public_query(&body.query_inputs)?;
+    let mut seen_findings = HashSet::with_capacity(body.selected_finding_ids.len());
+    for fid in &body.selected_finding_ids {
+        if !seen_findings.insert(*fid) {
+            return Err(ApiError::Unprocessable(format!(
+                "duplicate finding_id in selected_finding_ids: {fid}"
+            )));
+        }
+    }
+
+    let normalized_inputs = body.query_inputs.normalize();
+    let expected_query = build_public_query(&normalized_inputs)?;
     if body.approved_query.trim() != expected_query {
         return Err(ApiError::Unprocessable(format!(
             "approved_query does not match server-constructed query: '{expected_query}'"
@@ -224,21 +258,23 @@ async fn start_investigation(
 
     let digest = canonical_investigation_digest(
         &body.selected_finding_ids,
+        &normalized_inputs,
         &expected_query,
         body.request_deeper_review,
     );
 
     let mut tx = state.db.begin().await?;
 
-    // Serialize team queue caps on the team row
+    // Consistent lock hierarchy: teams -> cases -> investigation_runs
+    // (cases.rs / handoffs.rs lock only cases; worker locks teams -> investigation_runs).
     sqlx::query("SELECT id FROM teams WHERE id = $1 FOR UPDATE")
         .bind(user.team_id)
         .fetch_one(&mut *tx)
         .await?;
 
-    // Check case existence and open status
+    // Lock the case row FOR UPDATE so concurrent case close / finding detach cannot race.
     let case_status: String = sqlx::query_scalar(
-        "SELECT status FROM cases WHERE id = $1 AND team_id = $2",
+        "SELECT status FROM cases WHERE id = $1 AND team_id = $2 FOR UPDATE",
     )
     .bind(case_id)
     .bind(user.team_id)
@@ -282,7 +318,7 @@ async fn start_investigation(
         return Err(ApiError::Conflict("case_closed"));
     }
 
-    // Verify all selected findings are currently linked to this case
+    // Verify all selected findings are currently linked to this case under the case lock
     let linked_ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT finding_id FROM case_findings WHERE team_id = $1 AND case_id = $2",
     )
@@ -311,7 +347,7 @@ async fn start_investigation(
     }
 
     let run_id = Uuid::new_v4();
-    let inputs_json = serde_json::to_value(&body.query_inputs).map_err(|_| ApiError::Internal)?;
+    let inputs_json = serde_json::to_value(&normalized_inputs).map_err(|_| ApiError::Internal)?;
 
     sqlx::query(
         r#"
@@ -357,7 +393,7 @@ async fn start_investigation(
 async fn list_investigations(
     State(state): State<AppState>,
     user: AuthUser,
-    Path(case_id): Path<Uuid>,
+    ApiPath(case_id): ApiPath<Uuid>,
 ) -> Result<Json<Vec<InvestigationRunView>>, ApiError> {
     let exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM cases WHERE id = $1 AND team_id = $2)",
@@ -388,10 +424,16 @@ async fn list_investigations(
     .fetch_all(&state.db)
     .await?;
 
+    let mut run_ids = Vec::with_capacity(rows.len());
+    for row in &rows {
+        run_ids.push(row.try_get::<Uuid, _>("id")?);
+    }
+    let mut sources_by_run = load_sources_batch(&state.db, &run_ids).await?;
+
     let mut runs = Vec::with_capacity(rows.len());
     for row in rows {
         let run_id: Uuid = row.try_get("id")?;
-        let sources = load_sources(&state.db, run_id).await?;
+        let sources = sources_by_run.remove(&run_id).unwrap_or_default();
         runs.push(row_to_run_view(&row, sources)?);
     }
     Ok(Json(runs))
@@ -400,7 +442,7 @@ async fn list_investigations(
 async fn get_investigation(
     State(state): State<AppState>,
     user: AuthUser,
-    Path((case_id, run_id)): Path<(Uuid, Uuid)>,
+    ApiPath((case_id, run_id)): ApiPath<(Uuid, Uuid)>,
 ) -> Result<Json<InvestigationRunView>, ApiError> {
     let row = sqlx::query(
         r#"
@@ -420,38 +462,47 @@ async fn get_investigation(
     .await?
     .ok_or(ApiError::NotFound)?;
 
-    let sources = load_sources(&state.db, run_id).await?;
+    let mut batch = load_sources_batch(&state.db, &[run_id]).await?;
+    let sources = batch.remove(&run_id).unwrap_or_default();
     Ok(Json(row_to_run_view(&row, sources)?))
 }
 
-async fn load_sources(
+async fn load_sources_batch(
     pool: &sqlx::PgPool,
-    run_id: Uuid,
-) -> Result<Vec<InvestigationSourceView>, ApiError> {
+    run_ids: &[Uuid],
+) -> Result<HashMap<Uuid, Vec<InvestigationSourceView>>, ApiError> {
+    if run_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+
     let rows = sqlx::query(
         r#"
-        SELECT source_id, url, title, excerpt, retrieved_at, advisory_class
+        SELECT run_id, source_id, url, title, excerpt, retrieved_at, advisory_class
         FROM investigation_sources
-        WHERE run_id = $1
-        ORDER BY source_id ASC
+        WHERE run_id = ANY($1)
+        ORDER BY run_id ASC, source_id ASC
         "#,
     )
-    .bind(run_id)
+    .bind(run_ids)
     .fetch_all(pool)
     .await?;
 
-    let mut out = Vec::with_capacity(rows.len());
+    let mut grouped: HashMap<Uuid, Vec<InvestigationSourceView>> = HashMap::new();
     for r in rows {
-        out.push(InvestigationSourceView {
-            source_id: r.try_get("source_id")?,
-            url: r.try_get("url")?,
-            title: r.try_get("title")?,
-            excerpt: r.try_get("excerpt")?,
-            retrieved_at: r.try_get("retrieved_at")?,
-            advisory_class: r.try_get("advisory_class")?,
-        });
+        let run_id: Uuid = r.try_get("run_id")?;
+        grouped
+            .entry(run_id)
+            .or_default()
+            .push(InvestigationSourceView {
+                source_id: r.try_get("source_id")?,
+                url: r.try_get("url")?,
+                title: r.try_get("title")?,
+                excerpt: r.try_get("excerpt")?,
+                retrieved_at: r.try_get("retrieved_at")?,
+                advisory_class: r.try_get("advisory_class")?,
+            });
     }
-    Ok(out)
+    Ok(grouped)
 }
 
 fn row_to_run_view(
@@ -496,10 +547,13 @@ mod tests {
             product_slug: Some("openssh".into()),
         })
         .unwrap();
-        assert_eq!(q1, "CVE-2024-6387 OpenSSH security advisory affected fixed versions");
+        assert_eq!(
+            q1,
+            "CVE-2024-6387 OpenSSH security advisory affected fixed versions"
+        );
 
         let q2 = build_public_query(&StructuredQueryInputs {
-            cve_id: None,
+            cve_id: Some("   ".into()),
             topic_id: Some("distro_backport".into()),
             product_slug: Some("openssl".into()),
         })
@@ -524,11 +578,29 @@ mod tests {
     }
 
     #[test]
+    fn query_inputs_normalize_trims_and_clears_blanks() {
+        let norm = StructuredQueryInputs {
+            cve_id: Some("  ".into()),
+            topic_id: Some(" distro_backport ".into()),
+            product_slug: Some("openssh".into()),
+        }
+        .normalize();
+        assert_eq!(norm.cve_id, None);
+        assert_eq!(norm.topic_id.as_deref(), Some("distro_backport"));
+        assert_eq!(norm.product_slug.as_deref(), Some("openssh"));
+    }
+
+    #[test]
     fn canonical_investigation_digest_is_deterministic() {
         let f1 = Uuid::new_v4();
-        let d1 = canonical_investigation_digest(&[f1], "CVE-2024-6387 OpenSSH", false);
-        let d2 = canonical_investigation_digest(&[f1], "CVE-2024-6387 OpenSSH", false);
-        let d3 = canonical_investigation_digest(&[f1], "CVE-2024-6387 OpenSSH", true);
+        let inputs = StructuredQueryInputs {
+            cve_id: Some("CVE-2024-6387".into()),
+            topic_id: None,
+            product_slug: Some("openssh".into()),
+        };
+        let d1 = canonical_investigation_digest(&[f1], &inputs, "CVE-2024-6387 OpenSSH", false);
+        let d2 = canonical_investigation_digest(&[f1], &inputs, "CVE-2024-6387 OpenSSH", false);
+        let d3 = canonical_investigation_digest(&[f1], &inputs, "CVE-2024-6387 OpenSSH", true);
         assert_eq!(d1, d2);
         assert_ne!(d1, d3);
     }
