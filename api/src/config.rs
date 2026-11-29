@@ -16,6 +16,7 @@ pub struct Config {
     pub session_cookie_secure: bool,
     pub database_url: String,
     pub oidc_issuer_url: String,
+    pub oidc_discovery_url: Option<String>,
     pub oidc_client_id: String,
     pub oidc_client_secret: String,
     pub oidc_redirect_uri: String,
@@ -139,8 +140,18 @@ impl Config {
             "OIDC_ISSUER_URL",
             "http://localhost:8081/realms/nextsocops",
         );
-        validate_http_url("OIDC_ISSUER_URL", &oidc_issuer_url)?;
+        let issuer = validate_http_url("OIDC_ISSUER_URL", &oidc_issuer_url)?;
 
+        let oidc_discovery_url = env_opt(&lookup, "OIDC_DISCOVERY_URL");
+        if let Some(url) = &oidc_discovery_url {
+            let discovery = validate_http_url("OIDC_DISCOVERY_URL", url)?;
+            if issuer.scheme() == "https" && discovery.scheme() != "https" {
+                return Err(ConfigError::Invalid(
+                    "OIDC_DISCOVERY_URL",
+                    "must use https when the issuer uses https".to_string(),
+                ));
+            }
+        }
         let oidc_client_id = env_or(&lookup, "OIDC_CLIENT_ID", "nextsocops-web");
         let oidc_client_secret = match env_opt(&lookup, "OIDC_CLIENT_SECRET") {
             Some(secret) => secret,
@@ -174,6 +185,7 @@ impl Config {
             session_cookie_secure,
             database_url,
             oidc_issuer_url,
+            oidc_discovery_url,
             oidc_client_id,
             oidc_client_secret,
             oidc_redirect_uri,
@@ -387,6 +399,7 @@ mod tests {
             session_cookie_secure: false,
             database_url: "postgres://user:super-secret-pw@localhost/db".into(),
             oidc_issuer_url: "http://localhost:8081/realms/nextsocops".into(),
+            oidc_discovery_url: None,
             oidc_client_id: "nextsocops-web".into(),
             oidc_client_secret: "oidc-super-secret".into(),
             oidc_redirect_uri: "http://localhost:3000/api/auth/callback".into(),
@@ -404,6 +417,24 @@ mod tests {
             clickhouse_password: Some("ch-secret-pw".into()),
             web_build_dir: None,
         }
+    }
+
+    #[test]
+    fn internal_discovery_preserves_public_issuer_and_tls() {
+        let configure = |issuer: &str| Config::from_lookup(|key| match key {
+            "DATABASE_URL" => Some("postgres://postgres/test".into()),
+            "OIDC_ISSUER_URL" => Some(issuer.into()),
+            "OIDC_DISCOVERY_URL" => Some("http://keycloak:8080/discovery".into()),
+            _ => None,
+        });
+        let issuer = "http://localhost:8081/realms/nextsocops";
+        let config = configure(issuer).unwrap();
+        assert_eq!(config.oidc_issuer_url, issuer);
+        assert_eq!(config.oidc_discovery_url.as_deref(), Some("http://keycloak:8080/discovery"));
+        assert!(matches!(
+            configure("https://id.example.com"),
+            Err(ConfigError::Invalid("OIDC_DISCOVERY_URL", _))
+        ));
     }
 
     #[test]

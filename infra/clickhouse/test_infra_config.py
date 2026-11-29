@@ -7,7 +7,7 @@ import xml.etree.ElementTree as ET
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-COMPOSE_FILE = REPO_ROOT / "compose.yaml"
+COMPOSE_FILE = REPO_ROOT / "docker-compose.yaml"
 LIMITS_XML = REPO_ROOT / "infra" / "clickhouse" / "config.d" / "limits.xml"
 INIT_SQL = REPO_ROOT / "infra" / "clickhouse" / "initdb.d" / "01_nextsocops.sql"
 ENV_EXAMPLE = REPO_ROOT / ".env.example"
@@ -61,11 +61,13 @@ class ClickHouseInfraConfigTests(unittest.TestCase):
         self.assertTrue(COMPOSE_FILE.is_file(), f"Missing {COMPOSE_FILE}")
         compose_text = COMPOSE_FILE.read_text(encoding="utf-8")
 
-        # Validate every published port mapping in compose.yaml binds explicitly to 127.0.0.1:
-        port_lines = re.findall(r'^\s*-\s*"([^"]+)"\s*$', compose_text, flags=re.MULTILINE)
+        # Validate every published port mapping in docker-compose.yaml binds explicitly to 127.0.0.1:
+        blocks = re.findall(r"^    ports:\n((?:      - [^\n]+\n)+)", compose_text, re.MULTILINE)
+        port_lines = [line.strip()[2:].strip('"') for block in blocks for line in block.splitlines()]
         required_ports = {
             "127.0.0.1:${POSTGRES_PORT:-5432}:5432",
             "127.0.0.1:${KEYCLOAK_PORT:-8081}:8080",
+            "127.0.0.1:3000:5173",
             "127.0.0.1:${CLICKHOUSE_HTTP_PORT:-8123}:8123",
             "127.0.0.1:${CLICKHOUSE_TCP_PORT:-9000}:9000",
         }
@@ -78,15 +80,17 @@ class ClickHouseInfraConfigTests(unittest.TestCase):
                     f"Port mapping must bind to 127.0.0.1: {port_line}",
                 )
 
-        self.assertIn("image: clickhouse/clickhouse-server:25.3-alpine", compose_text)
-        self.assertIn("container_name: nextsocops-clickhouse", compose_text)
+        self.assertIn("image: clickhouse/clickhouse-server:26.11.5.8-alpine", compose_text)
+        self.assertIn("image: postgres:19.0-alpine", compose_text)
+        self.assertIn("pgdata19:/var/lib/postgresql", compose_text)
         self.assertIn("CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: \"1\"", compose_text)
-        self.assertIn("chdata:/var/lib/clickhouse", compose_text)
+        self.assertIn("chdata26:/var/lib/clickhouse", compose_text)
         self.assertIn("./infra/clickhouse/config.d/limits.xml:/etc/clickhouse-server/config.d/limits.xml:ro", compose_text)
         self.assertIn("./infra/clickhouse/initdb.d:/docker-entrypoint-initdb.d:ro", compose_text)
         self.assertIn("262144", compose_text)
         self.assertIn("clickhouse-client", compose_text)
-        self.assertRegex(compose_text, re.compile(r"^volumes:\s*\n\s+pgdata:\s*\n\s+chdata:\s*$", re.MULTILINE))
+        for volume in ("pgdata19", "chdata26"):
+            self.assertIn(f"  {volume}:", compose_text.split("\nvolumes:\n")[1])
 
     def test_env_example_contains_clickhouse_defaults(self) -> None:
         self.assertTrue(ENV_EXAMPLE.is_file(), f"Missing {ENV_EXAMPLE}")

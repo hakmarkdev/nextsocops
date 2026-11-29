@@ -651,10 +651,12 @@ async fn fetch_discovery(state: &AppState) -> Result<OidcDiscovery, AuthError> {
         }
     }
 
-    let url = format!(
-        "{}/.well-known/openid-configuration",
-        state.config.oidc_issuer_url.trim_end_matches('/')
-    );
+    let url = state.config.oidc_discovery_url.clone().unwrap_or_else(|| {
+        format!(
+            "{}/.well-known/openid-configuration",
+            state.config.oidc_issuer_url.trim_end_matches('/')
+        )
+    });
     let res = state.http.get(&url).send().await.map_err(|err| {
         tracing::warn!(status = ?err.status(), is_timeout = err.is_timeout(), "oidc discovery fetch failed");
         AuthError::bad_gateway("oidc_discovery_failed")

@@ -198,6 +198,7 @@ mod tests {
             session_cookie_secure: false,
             database_url: "postgres://localhost/nextsocops".into(),
             oidc_issuer_url: "http://localhost:8081/realms/nextsocops".into(),
+            oidc_discovery_url: None,
             oidc_client_id: "nextsocops-web".into(),
             oidc_client_secret: "secret".into(),
             oidc_redirect_uri: "http://localhost:3000/api/auth/callback".into(),

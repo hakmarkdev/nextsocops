@@ -1,0 +1,160 @@
+services:
+  postgres:
+    image: postgres:19.0-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-nextsocops}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nextsocops}
+      POSTGRES_DB: ${POSTGRES_DB:-nextsocops}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata19:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-nextsocops} -d ${POSTGRES_DB:-nextsocops}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0
+    restart: unless-stopped
+    command:
+      - start-dev
+      - --import-realm
+      - --http-port=8080
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin}
+      KC_HOSTNAME: http://localhost:${KEYCLOAK_PORT:-8081}
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HTTP_ENABLED: "true"
+      KC_HEALTH_ENABLED: "true"
+    ports:
+      - "127.0.0.1:${KEYCLOAK_PORT:-8081}:8080"
+    volumes:
+      - ./infra/keycloak/nextsocops-realm.json:/opt/keycloak/data/import/nextsocops-realm.json:ro
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q 'UP' <&3"
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 20s
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.11.5.8-alpine
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-nextsocops}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-nextsocops}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-nextsocops}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    ports:
+      - "127.0.0.1:${CLICKHOUSE_HTTP_PORT:-8123}:8123"
+      - "127.0.0.1:${CLICKHOUSE_TCP_PORT:-9000}:9000"
+    volumes:
+      - chdata26:/var/lib/clickhouse
+      - ./infra/clickhouse/config.d/limits.xml:/etc/clickhouse-server/config.d/limits.xml:ro
+      - ./infra/clickhouse/initdb.d:/docker-entrypoint-initdb.d:ro
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    healthcheck:
+      test: ["CMD-SHELL", "clickhouse-client --user $${CLICKHOUSE_USER:-nextsocops} --password $${CLICKHOUSE_PASSWORD:-nextsocops} --query 'SELECT 1' >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  backend: &rust-dev
+    image: rust:1.94-trixie
+    working_dir: /workspace/api
+    init: true
+    volumes:
+      - ./api:/workspace/api:ro
+      - cargo_target:/workspace/api/target
+      - cargo_registry:/usr/local/cargo/registry
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-nextsocops}:${POSTGRES_PASSWORD:-nextsocops}@postgres:5432/${POSTGRES_DB:-nextsocops}
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-nextsocops}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-nextsocops}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-nextsocops}
+      ENABLE_CLICKHOUSE: ${ENABLE_CLICKHOUSE:-true}
+      API_BIND_ADDR: 0.0.0.0:3000
+      APP_ORIGIN: http://localhost:3000
+      OIDC_ISSUER_URL: http://localhost:${KEYCLOAK_PORT:-8081}/realms/nextsocops
+      OIDC_DISCOVERY_URL: http://keycloak:8080/realms/nextsocops/.well-known/openid-configuration
+      OIDC_REDIRECT_URI: http://localhost:3000/api/auth/callback
+      SLM_BASE_URL: ${DOCKER_SLM_BASE_URL:-http://host.docker.internal:8080/v1}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    command:
+      - sh
+      - -ec
+      - |
+        cargo build --locked --bins
+        target/debug/provision dev-keycloak --issuer "$${OIDC_ISSUER_URL}"
+        exec target/debug/nextsocops-api
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:3000/readyz"]
+      start_period: 10m
+      interval: 5s
+      timeout: 3s
+      retries: 6
+
+  worker:
+    <<: *rust-dev
+    profiles: ["investigations"]
+    command: ["target/debug/worker"]
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+
+  frontend:
+    image: node:24-trixie-slim
+    working_dir: /workspace/web
+    init: true
+    ports:
+      - "127.0.0.1:3000:5173"
+    volumes:
+      - ./web:/workspace/web
+      - node_modules:/workspace/web/node_modules
+      - svelte_kit:/workspace/web/.svelte-kit
+    environment:
+      DEV_API_TARGET: http://backend:3000
+    depends_on:
+      backend:
+        condition: service_healthy
+    command: ["sh", "-ec", "npm ci && exec npm run dev -- --host 0.0.0.0 --strictPort"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5173/readyz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+      start_period: 90s
+
+volumes:
+  pgdata19:
+  chdata26:
+  cargo_target:
+  cargo_registry:
+  node_modules:
+  svelte_kit:

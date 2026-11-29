@@ -4,8 +4,8 @@
 
 NextSOCOps uses a **Hybrid PostgreSQL + ClickHouse OSS** architecture:
 
-- **PostgreSQL 16 (system of record):** Owns team membership and sessions, cases, case-finding links, shift handoff revisions/acknowledgment receipts, investigation job leases, and the transactional outbox.
-- **ClickHouse OSS 25.3 (analytics & high-volume telemetry):** Stores high-volume `findings`, `case_events`, `investigation_sources`, and `investigation_metrics` in single-node `MergeTree` / `ReplacingMergeTree` tables (memory capped to 4 GiB in `infra/clickhouse/config.d/limits.xml`).
+- **PostgreSQL 19.0 (system of record):** Owns team membership and sessions, cases, case-finding links, shift handoff revisions/acknowledgment receipts, investigation job leases, and the transactional outbox.
+- **ClickHouse OSS 26.11.5.8 (analytics & high-volume telemetry):** Stores high-volume `findings`, `case_events`, `investigation_sources`, and `investigation_metrics` in single-node `MergeTree` / `ReplacingMergeTree` tables (memory capped to 4 GiB in `infra/clickhouse/config.d/limits.xml`).
 - **Data flow:** With ClickHouse enabled, the API runs a relay that flushes PostgreSQL outbox records to ClickHouse. Team-scoped finding search and analytics use PostgreSQL when the flag is disabled.
 - **Play UI & Readiness:** ClickHouse exposes its built-in HTTP Play UI at `http://localhost:8123/play` (loopback-only). `GET /readyz` concurrently checks PostgreSQL and ClickHouse (when `ENABLE_CLICKHOUSE=true`), returning `503` if either required dependency is unreachable.
 
@@ -13,7 +13,7 @@ Copy `.env.example` to `.env` and set server-side credentials (never expose prov
 
 | Variable | Example environment | Purpose |
 | --- | --- | --- |
-| `DATABASE_URL` | `postgres://nextsocops:nextsocops@127.0.0.1:5432/nextsocops` | Primary PostgreSQL 16 database (system of record & transactional outbox) |
+| `DATABASE_URL` | `postgres://nextsocops:nextsocops@127.0.0.1:5432/nextsocops` | Primary PostgreSQL 19.0 database (system of record & transactional outbox) |
 | `ENABLE_CLICKHOUSE` | `true` | Enables ClickHouse OSS analytics, bulk findings, and `/readyz` readiness ping (`false` falls back to PostgreSQL) |
 | `CLICKHOUSE_URL` | `http://127.0.0.1:8123` | ClickHouse HTTP interface URL (Play UI at `http://localhost:8123/play`) |
 | `CLICKHOUSE_DB` | `nextsocops` | ClickHouse database name |
@@ -31,21 +31,36 @@ Copy `.env.example` to `.env` and set server-side credentials (never expose prov
 
 ## 2. Clean Startup & Provisioning
 
+Run the following from the repository root using Docker Compose v2.24 or newer. The development manifest is `docker-compose.yaml`.
+
 ```bash
-# 0. Create local environment file
 test -f .env || cp .env.example .env
-
-# 1. Start PostgreSQL 16, ClickHouse OSS 25.3, and local Keycloak OIDC realm (bound to 127.0.0.1)
 docker compose up -d --wait
+docker compose exec backend target/debug/seed
+```
 
-# 2. Build static SvelteKit console bundle (served by Axum on one origin)
-(cd web && npm ci && npm run check && npm run build)
+Open `http://localhost:3000`. Vite publishes this origin and proxies API and health requests over the Compose network. The backend provisions the three demo identities against the public Keycloak issuer and uses its internal discovery endpoint for server-side requests. The frontend and backend use Debian 13 Trixie images. Cargo artifacts and Linux Node modules live in Docker volumes. Edits to `web/src/` use Vite hot reload. Run `docker compose restart backend` after Rust edits, or `docker compose restart frontend` after changing the npm lockfile.
 
-# 3. Apply SQLx migrations, provision the SOC team + 3 Keycloak accounts, and seed synthetic cases
-#    (provision applies migrations before inserting team/members; nextsocops-api also verifies migrations on startup)
+```bash
+docker compose exec backend cargo test --locked --lib --bins
+docker compose exec frontend npm run check
+docker compose exec frontend npm test
+docker compose exec frontend npm run build
+docker compose --profile investigations up -d worker
+```
+
+The optional worker shares the API's compiled binaries. Restart it after rebuilding Rust. In Compose its model endpoint defaults to `http://host.docker.internal:8080/v1`; set `DOCKER_SLM_BASE_URL` to a model endpoint reachable from the container. On Linux a host model server bound only to loopback is accessible to a host-run worker.
+
+**Upgrading existing data.** This version uses new `pgdata19` and `chdata26` volumes. Before replacing an older running stack, export any data you want to carry forward using the old servers. Use a PostgreSQL logical dump and restore it into a fresh PostgreSQL 19 database. Restore the ClickHouse Native exports into the initialized new tables. The original volumes remain available when you stop the old stack with `docker compose down`. For a migration, first start only the three infrastructure services, restore using the commands below, then start the backend and frontend. Seed only if you want demo cases. [Backup and restore](#4-postgresql--clickhouse-backup--restore)
+
+### Run the application on the host
+
+For a static build served by Axum, start only the infrastructure services, then run the local tools.
+
+```bash
+docker compose up -d --wait postgres clickhouse keycloak
+(cd web && npm ci && npm run build)
 (cd api && cargo run --bin provision -- dev-keycloak && cargo run --bin seed)
-
-# 4. Serve the API and built console on http://localhost:3000
 (cd api && cargo run --bin nextsocops-api)
 ```
 
@@ -83,10 +98,10 @@ curl -sf http://localhost:3000/readyz
 
 ```bash
 # Backup
-docker exec nextsocops-postgres pg_dump -U nextsocops -Fc nextsocops > nextsocops-backup.dump
+docker compose exec -T postgres pg_dump -U nextsocops -Fc nextsocops > nextsocops-backup.dump
 
 # Restore into a fresh database
-docker exec -i nextsocops-postgres pg_restore -U nextsocops -d nextsocops --clean --if-exists < nextsocops-backup.dump
+docker compose exec -T postgres pg_restore -U nextsocops -d nextsocops --clean --if-exists < nextsocops-backup.dump
 ```
 
 ### ClickHouse OSS
@@ -94,14 +109,14 @@ docker exec -i nextsocops-postgres pg_restore -U nextsocops -d nextsocops --clea
 ```bash
 # Backup all NextSOCOps ClickHouse tables in Native binary format
 for tbl in findings case_events investigation_sources investigation_metrics; do
-  docker exec nextsocops-clickhouse clickhouse-client \
+  docker compose exec -T clickhouse clickhouse-client \
     --user nextsocops --password nextsocops \
     --query "SELECT * FROM nextsocops.${tbl} FORMAT Native" > "clickhouse-${tbl}.native"
 done
 
 # Restore into a freshly initialized ClickHouse instance (after 01_nextsocops.sql)
 for tbl in findings case_events investigation_sources investigation_metrics; do
-  docker exec -i nextsocops-clickhouse clickhouse-client \
+  docker compose exec -T clickhouse clickhouse-client \
     --user nextsocops --password nextsocops \
     --query "INSERT INTO nextsocops.${tbl} FORMAT Native" < "clickhouse-${tbl}.native"
 done

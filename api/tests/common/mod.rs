@@ -43,6 +43,7 @@ pub fn test_config(database_url: String) -> Config {
         session_cookie_secure: false,
         database_url,
         oidc_issuer_url: "http://localhost:8081/realms/nextsocops".to_string(),
+        oidc_discovery_url: None,
         oidc_client_id: "nextsocops-web".to_string(),
         oidc_client_secret: "test-secret".to_string(),
         oidc_redirect_uri: "http://localhost:3000/api/auth/callback".to_string(),

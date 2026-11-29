@@ -31,7 +31,7 @@ jobs:
       - name: Start test infrastructure
         run: |
           cp .env.example .env
-          docker compose up -d --wait --wait-timeout 180
+          docker compose up -d --wait --wait-timeout 180 postgres keycloak clickhouse
       - name: Provision demo identities and seed cases
         working-directory: api
         run: |

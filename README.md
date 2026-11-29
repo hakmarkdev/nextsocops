@@ -10,23 +10,15 @@ A single-team SOC case console for evidence-backed shift handoffs and CVE triage
 
 ## Try the console
 
-With Docker Compose, Rust and Node.js installed, start the local services and build the console. Case management, handoffs and telemetry run without external provider credentials.
+From the repository root, start the development stack and load the synthetic cases. Docker Compose runs PostgreSQL 19.0, ClickHouse 26.11.5.8, Keycloak, the Rust API and the Vite frontend. The first start downloads and compiles dependencies.
 
 ```bash
-# 1. Copy the default environment configuration
 test -f .env || cp .env.example .env
-
-# 2. Start PostgreSQL 16, ClickHouse OSS 25.3, and Keycloak OIDC (all bound to 127.0.0.1)
 docker compose up -d --wait
-
-# 3. Install frontend dependencies and build the static SvelteKit bundle
-cd web && npm ci && npm run build && cd ..
-
-# 4. Run migrations, provision the SOC team + demo accounts, seed cases, and start the API + Web server
-cd api && cargo run --bin provision -- dev-keycloak && cargo run --bin seed && cargo run --bin nextsocops-api
+docker compose exec backend target/debug/seed
 ```
 
-Open **`http://localhost:3000`** in your browser (health endpoints: `GET /healthz` and `GET /readyz`; ClickHouse Play UI: `http://localhost:8123/play`).
+Open **http://localhost:3000**. Svelte edits reload in the browser. After editing Rust, run `docker compose restart backend` to rebuild and restart the API. The optional investigation worker, infrastructure-only setup and upgrade instructions are in the [deployment guide](docs/deploy.md).
 
 ### Local demo accounts
 
@@ -48,7 +40,7 @@ Preview the project guide with `python3 -m http.server --directory pages 8000` a
 
 ## Testing & Verification Suite
 
-On pushes and pull requests, the [unit workflow](.github/workflows/unit-tests.yml) checks Svelte and TypeScript and runs Vitest alongside the Rust and Python suites. A separate [end-to-end workflow](.github/workflows/end-to-end.yml) builds the console and API, starts PostgreSQL, ClickHouse and Keycloak, provisions demo accounts and runs Playwright in Chromium. These browser scenarios use no external AI credentials.
+On pushes and pull requests, the [unit workflow](.github/workflows/unit-tests.yml) checks Svelte and TypeScript and runs Vitest alongside the Rust and Python suites. A separate [end-to-end workflow](.github/workflows/e2e-tests.yml) builds the console and API, starts PostgreSQL, ClickHouse and Keycloak, provisions demo accounts and runs Playwright in Chromium. These browser scenarios use no external AI credentials.
 
 ### Fast Offline / Mock Suites (No Live Database Required)
 
@@ -60,7 +52,7 @@ On pushes and pull requests, the [unit workflow](.github/workflows/unit-tests.ym
 | **ClickHouse Infra Config Tests** | `python3 -m unittest infra/clickhouse/test_infra_config.py` | ClickHouse 4 GiB limits XML and single-node schema DDL invariants |
 | **Eval Scorer Unit Tests** | `python3 -m unittest eval/test_score.py` | Prompt stripping, schema validation, conflict rules, ablation arms, mock endpoints |
 | **Eval Fixture Validation** | `python3 eval/score.py --validate-fixtures` | Structural validity of all 30 held-out cases in `eval/cases.jsonl` |
-| **Compose Config Check** | `docker compose config --quiet` | `compose.yaml` schema and variable interpolation validity |
+| **Compose Config Check** | `docker compose config --quiet` | `docker-compose.yaml` schema and variable interpolation validity |
 
 ### Full Live-Stack Suites (Requires Running Compose Stack + API)
 

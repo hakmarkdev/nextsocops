@@ -6,11 +6,11 @@
 | --- | --- | --- |
 | SvelteKit static console | Case queue, findings, revision editor, receipts and investigation review | [Routes](../web/src/routes) |
 | Axum API | Serves the console on the API origin, runs SQLx migrations, authenticates sessions and handles case mutations | [API startup](../api/src/main.rs) |
-| Keycloak and PostgreSQL 16 | Keycloak authenticates the user with OIDC and PKCE. PostgreSQL stores team membership, sessions, cases, finding links, handoffs, receipts, jobs and the transactional outbox. | [Realm](../infra/keycloak/nextsocops-realm.json) · [Migrations](../api/migrations) |
-| ClickHouse OSS 25.3 | Stores findings, case events, investigation sources and metrics for team-scoped queries. The API starts the outbox relay when ClickHouse is enabled. | [Relay](../api/src/outbox.rs) · [Analytics](../api/src/analytics.rs) |
+| Keycloak and PostgreSQL 19.0 | Keycloak authenticates the user with OIDC and PKCE. PostgreSQL stores team membership, sessions, cases, finding links, handoffs, receipts, jobs and the transactional outbox. | [Realm](../infra/keycloak/nextsocops-realm.json) · [Migrations](../api/migrations) |
+| ClickHouse OSS 26.11.5.8 | Stores findings, case events, investigation sources and metrics for team-scoped queries. The API starts the outbox relay when ClickHouse is enabled. | [Relay](../api/src/outbox.rs) · [Analytics](../api/src/analytics.rs) |
 | Investigation worker | Claims PostgreSQL jobs, gathers evidence, invokes the configured models and persists stage outcomes | [Worker engine](../api/src/providers/worker_engine.rs) |
 
-Compose runs the three infrastructure services. Provisioning, seeding, the API, the worker and local llama-server have separate entry points. The API serves the built web bundle, so browser requests, cookies and CSRF checks share one origin. The example environment enables ClickHouse. With it disabled, queries use PostgreSQL. Readiness includes a ClickHouse ping when enabled. [Runbook](deploy.md)
+Compose runs the infrastructure, Rust backend and Vite development frontend. Vite proxies same-origin requests to the API. The optional investigations profile starts the worker. In host mode Axum serves the static bundle. The example environment enables ClickHouse. With it disabled, queries use PostgreSQL. Readiness includes a ClickHouse ping when enabled. [Runbook](deploy.md)
 
 ## Workflow contracts
 
@@ -23,6 +23,6 @@ Compose runs the three infrastructure services. Provisioning, seeding, the API, 
 
 The example environment configures the database endpoints, OIDC issuer, origin, provider keys and worker concurrency. Keep provider credentials server-side. The investigation flag controls new submissions and the Neon flag controls deeper critique. [Environment template](../.env.example)
 
-CI runs Rust unit tests, frontend checks and Vitest, plus Python scorer and infrastructure tests. A separate Chromium suite runs against a provisioned API, Keycloak, PostgreSQL and ClickHouse. Database-backed Rust integration tests require a disposable database. [Test commands](deploy.md#5-automated-verification-commands) · [Browser workflow](../.github/workflows/end-to-end.yml)
+CI runs Rust unit tests, frontend checks and Vitest, plus Python scorer and infrastructure tests. A separate Chromium suite runs against a provisioned API, Keycloak, PostgreSQL and ClickHouse. Database-backed Rust integration tests require a disposable database. [Test commands](deploy.md#5-automated-verification-commands) · [Browser workflow](../.github/workflows/e2e-tests.yml)
 
 The submitted model was trained and scored on three output fields. The runtime validator can also accept richer observations and suggested verification actions. Training and benchmarking a dedicated expanded-schema model remains open. Live Tavily and Gemini stages require connectivity and credentials. The product harness uses saved advisory text for its five ablation arms. Human review is still needed to establish whether the resulting claims are supported. [Model results](../distillabs-slm-nextsocops-m1/results.md) · [Product evaluation](../eval/README.md)

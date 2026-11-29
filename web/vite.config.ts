@@ -11,13 +11,15 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', '');
   const devApiOrigin = env.APP_ORIGIN || 'http://localhost:3000';
 
+  const target = env.DEV_API_TARGET || 'http://127.0.0.1:3000';
+
   return {
     plugins: [tailwindcss(), sveltekit()],
     server: {
       port: 5173,
       proxy: {
         '/api': {
-          target: 'http://127.0.0.1:3000',
+          target,
           configure: (proxy) => {
             proxy.on('proxyReq', (proxyReq, req) => {
               const origin = req.headers.origin;
@@ -27,8 +29,8 @@ export default defineConfig(({ mode }) => {
             });
           }
         },
-        '/healthz': 'http://127.0.0.1:3000',
-        '/readyz': 'http://127.0.0.1:3000'
+        '/healthz': target,
+        '/readyz': target
       }
     },
     test: {
