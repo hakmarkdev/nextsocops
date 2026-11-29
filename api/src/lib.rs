@@ -3,6 +3,7 @@ pub mod cases;
 pub mod config;
 pub mod db;
 pub mod handoffs;
+pub mod investigations;
 pub mod models;
 pub mod schemas;
 
@@ -64,6 +65,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(auth::router())
         .merge(cases::router())
         .merge(handoffs::router())
+        .merge(investigations::router())
         .route("/api/{*rest}", any(api_not_found))
         .with_state(state);
 

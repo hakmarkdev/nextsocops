@@ -78,7 +78,7 @@ Every phase and sub-bullet below maps to **one atomic Conventional Commit**. Che
   - Extend Milestone 1 pipeline to train one expanded-schema distil SLM (`applicability`, `observations`, `hypotheses`, `unknowns`, `suggested_verification_actions` grounded in snippet IDs) and verify local `llama-server` (`-c 4096 -np 1`) output against the frozen schema.
 - [x] `feat(db): add 0002_investigations.sql migration for runs, leases, and sources`
   - Create `api/migrations/0002_investigations.sql` with `investigation_runs` (`lease_token`, `lease_expires_at`, `enrichment`, `draft`, `review_recommendation`, `critique`, `stage_outcomes`, `failure_reason`, unique `(case_id, request_id)`) and `investigation_sources` (`https://` URL check).
-- [ ] `feat(investigations): implement investigation submission, queue caps, and status API`
+- [x] `feat(investigations): implement investigation submission, queue caps, and status API`
   - Implement `api/src/investigations.rs`: `POST /api/cases/{id}/investigations` (`202` with replay idempotency and server-side query preview verification), `GET /api/cases/{id}/investigations/{run_id}`, team lock enforcing max 2 `running` + 10 `queued` (`429`), and PostgreSQL `LISTEN/NOTIFY`.
 - [ ] `feat(worker): implement lease-based investigation worker, stage budgets, and privacy filter`
   - Implement `api/src/bin/worker.rs` with `FOR UPDATE SKIP LOCKED` claiming, 75s lease + expiry reconciler (`failure_reason = 'lease_expired'`), 60s total budget (`Tavily 10s`, `SLM 20s`, `Decision 1 10s`, `Neon 20s`), and deterministic privacy redaction (RFC1918 IPs, internal hostnames, emails, credentials, private URLs).
