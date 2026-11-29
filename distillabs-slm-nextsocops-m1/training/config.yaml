@@ -1,0 +1,41 @@
+base:
+  task: question-answering
+  student_model_name: Qwen3.5-4B
+  teacher_model_name: zai.glm-5.3-low-thinking
+  llm_num_parallel_requests: 32
+tuning:
+  num_train_epochs: 2
+  per_device_train_batch_size: 4
+  gradient_accumulation_steps: 4
+  learning_rate: 0.0002
+evaluation:
+  llm_as_a_judge_model_name: zai.glm-5.3-low-thinking
+synthgen:
+  train_generation_target: 600
+  output_is_json: true
+  mutators:
+    - name: applicability_scenario
+      values:
+        - "a bundle where a Linux distro package (Ubuntu, Debian, or RHEL) has an installed package revision strictly older than the fixed revision in the matching USN/RHSA/DSA advisory, so applicability is affected"
+        - "a bundle where a Linux distro package (Ubuntu, Debian, or RHEL) has an installed package revision equal to or newer than the fixed revision in the matching USN/RHSA/DSA advisory, so applicability is unaffected"
+        - "a bundle where software compiled from upstream source (or upstream NodeSource/PGDG binary, explicitly not a distro package) runs on an Ubuntu, Debian, or RHEL host at a version inside the upstream advisory's affected range (no distro advisory needed), so applicability is affected"
+        - "a bundle where software compiled from upstream source (or upstream NodeSource/PGDG binary, explicitly not a distro package) runs on an Ubuntu, Debian, or RHEL host at a version fixed or outside the upstream advisory's affected range (no distro advisory needed), so applicability is unaffected"
+        - "a bundle where the finding omits the installed version, OS release, or required configuration flag (even with CISA KEV active exploitation), so applicability is unknown"
+        - "a bundle where a Linux distro package is reported on Ubuntu/Debian/RHEL, but only an upstream or unrelated-distro advisory is present with no matching distro advisory for that OS release, so applicability is unknown with missing []"
+      target_distribution: [4, 3, 4, 3, 2, 2]
+    - name: asset_stack
+      values:
+        - "OpenSSH, OpenSSL, curl, or glibc on Ubuntu, Debian, or RHEL"
+        - "PostgreSQL, Redis, Node.js, or Python on Ubuntu, Debian, or RHEL"
+        - "nginx, Apache httpd, HAProxy, or ingress-nginx"
+        - "PAN-OS, FortiOS, Cisco ASA, or F5 BIG-IP appliance"
+      target_distribution: [3, 3, 2, 1]
+  validation_instructions: >-
+    Re-derive the JSON answer from the input bundle yourself before reading the example's answer.
+    Reject the example if any of these fail:
+    (1) the answer is not a single valid raw JSON object with exactly the keys applicability, evidence_ids, and missing (no markdown code fences or prose), or applicability is not one of "affected", "unaffected", "unknown";
+    (2) any ID in evidence_ids does not appear as a bracketed snippet ID (e.g. [F1], [V1], [N1], [K1]) in the input, or applicability is "unknown" without citing all bundle snippet IDs;
+    (3) applicability is "affected" or "unaffected" when the finding is missing the installed version, OS/distro release, a matching Linux distro advisory for a distro package (note: upstream-compiled/NodeSource/PGDG builds are NOT distro packages and DO NOT require a distro advisory), or a required configuration condition;
+    (4) missing names an external advisory, CVE, or unpublished vendor version-range gap rather than a local host/package/OS/configuration fact, or missing is non-empty when all needed local facts are stated and applicability is "unknown" solely due to conflicting, unrelated, or criteria-less external advisories;
+    (5) version comparison is backwards (marking a fixed revision "affected" or an unpatched older revision "unaffected"), OR a Linux distro backport fix is marked "unknown" instead of "unaffected", OR CISA KEV causes "affected" despite missing local facts.
+    Accept otherwise.

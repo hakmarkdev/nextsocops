@@ -9,7 +9,9 @@ Evaluates NextSOCOps CVE applicability extraction and investigation routing on *
 5. `unknown_missing_config` — version matches, but applicability requires an unobserved local configuration/module
 6. `unknown_conflicting_or_unrelated` — conflicting advisories or unrelated/criteria-less excerpts (`unknown`, `missing: []`)
 
-## Target Quality Thresholds ([docs/final-impl.md](../docs/final-impl.md))
+The scorer uses stored advisory text from the fixtures. Fixture validation checks the dataset structure. A scored run requires the selected providers. Human assessment of unsupported claims is a separate measurement.
+
+## Target quality thresholds
 
 - **Schema validity:** >= 95% valid JSON matching the strict contract (non-blank `missing` entries, non-empty `evidence_ids` for `affected`/`unaffected`)
 - **Zero invented citations:** 0 surfaced unknown evidence IDs
@@ -19,7 +21,7 @@ Evaluates NextSOCOps CVE applicability extraction and investigation routing on *
 
 ## Ablation Arms
 
-`score.py` implements all 5 ablation arms defined in the specification:
+`score.py` implements five ablation arms:
 
 - `evidence_only_slm` — strips all `[V#]` external advisory snippets before querying the SLM
 - `tavily_plus_slm` — runs the SLM on the full local + external advisory bundle

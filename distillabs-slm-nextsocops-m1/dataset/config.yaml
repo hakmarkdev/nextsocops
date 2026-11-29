@@ -1,0 +1,41 @@
+base:
+  task: question-answering
+  student_model_name: Qwen3.5-2B
+  teacher_model_name: zai.glm-5.3-low-thinking
+  llm_num_parallel_requests: 32
+tuning:
+  num_train_epochs: 2
+  per_device_train_batch_size: 4
+  gradient_accumulation_steps: 4
+  learning_rate: 0.0002
+evaluation:
+  llm_as_a_judge_model_name: zai.glm-5.3-low-thinking
+synthgen:
+  train_generation_target: 1500
+  output_is_json: true
+  mutators:
+    - name: applicability_scenario
+      values:
+        - "an evidence bundle where the finding's local package/binary version and OS/config satisfy the advisory's affected range (with a matching distro advisory whenever a Linux distro package is reported)"
+        - "an evidence bundle where the finding's version or Linux distro backport revision is explicitly patched, fixed, or outside the vulnerable branch"
+        - "an evidence bundle where the scanner/host finding lacks the installed version or OS distribution release, including cases with CISA KEV or active-exploitation notices"
+        - "an evidence bundle where the version is recorded, yet applicability hinges on an unrecorded local daemon setting, compiled module, TLS flag, or enabled feature"
+        - "an evidence bundle where two advisories give opposing affected versus unaffected conclusions for the exact same package revision or upstream/appliance build"
+        - "an evidence bundle where local host/version facts are recorded, but the retrieved advisories either cover a different software product or state no affected version criteria (including Linux distro packages lacking any distro advisory)"
+      target_distribution: [9, 3, 5, 3, 1, 1]
+    - name: asset_stack
+      values:
+        - "a Linux system daemon or shared library (OpenSSH, OpenSSL, glibc, curl, sudo, systemd) across Ubuntu, RHEL, Debian, or upstream source builds"
+        - "a reverse proxy, web server, or Kubernetes ingress/container workload (nginx, Apache httpd, envoy, HAProxy, ingress-nginx)"
+        - "a database or application runtime service (PostgreSQL, Redis, Node.js, Python, Java/Spring, Go)"
+        - "an edge firewall, SSL-VPN gateway, or load-balancer appliance (PAN-OS, FortiOS, Cisco ASA, F5 BIG-IP)"
+      target_distribution: [3, 2, 2, 2]
+  validation_instructions: >-
+    Re-derive the JSON answer from the input bundle yourself before reading the example's answer.
+    Reject the example if any of these fail:
+    (1) the answer is not a single valid raw JSON object with exactly the keys applicability, evidence_ids, and missing (no markdown code fences or prose);
+    (2) any ID in evidence_ids does not appear as a bracketed snippet ID (e.g. [F1], [V1], [N1], [K1]) in the input, or applicability is "unknown" without citing all bundle snippet IDs;
+    (3) applicability is "affected" or "unaffected" when the finding is missing the installed version, OS/distro release, a matching Linux distro advisory for a distro package, or a required configuration condition stated in the advisory;
+    (4) missing names an external advisory, CVE, or unpublished vendor version-range gap rather than a local host/package/OS/configuration fact, or missing is non-empty when all needed local facts are stated and applicability is "unknown" solely due to conflicting, unrelated, or criteria-less external advisories;
+    (5) a Linux distro package with an official distro backport fix (USN/RHSA/DSA) plus an upstream semver advisory is marked "unknown" instead of "unaffected", OR two advisories directly conflict on the exact same package revision/upstream build yet applicability is not "unknown", OR an advisory mentions CISA KEV / active exploitation and the answer marks applicability "affected" despite a missing local version or condition.
+    Accept otherwise.

@@ -3,11 +3,16 @@
 .env.*
 !.env.example
 
+# Database backups from docs/deploy.md
+nextsocops-backup.dump
+clickhouse-*.native
+
 # Python & distil artifacts
 .venv/
 __pycache__/
 *.pyc
 *.gguf
+*.safetensors
 *.tar
 my-model/
 my-model-*/

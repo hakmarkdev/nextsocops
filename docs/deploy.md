@@ -4,13 +4,14 @@
 
 NextSOCOps uses a **Hybrid PostgreSQL + ClickHouse OSS** architecture:
 
-- **PostgreSQL 16 (system of record):** Owns authentication/sessions, cases, case-finding links, shift handoff revisions/acknowledgment receipts, investigation job leases, and the transactional outbox.
+- **PostgreSQL 16 (system of record):** Owns team membership and sessions, cases, case-finding links, shift handoff revisions/acknowledgment receipts, investigation job leases, and the transactional outbox.
 - **ClickHouse OSS 25.3 (analytics & high-volume telemetry):** Stores high-volume `findings`, `case_events`, `investigation_sources`, and `investigation_metrics` in single-node `MergeTree` / `ReplacingMergeTree` tables (memory capped to 4 GiB in `infra/clickhouse/config.d/limits.xml`).
+- **Data flow:** With ClickHouse enabled, the API runs a relay that flushes PostgreSQL outbox records to ClickHouse. Team-scoped finding search and analytics use PostgreSQL when the flag is disabled.
 - **Play UI & Readiness:** ClickHouse exposes its built-in HTTP Play UI at `http://localhost:8123/play` (loopback-only). `GET /readyz` concurrently checks PostgreSQL and ClickHouse (when `ENABLE_CLICKHOUSE=true`), returning `503` if either required dependency is unreachable.
 
 Copy `.env.example` to `.env` and set server-side credentials (never expose provider keys to the browser):
 
-| Variable | Default | Purpose |
+| Variable | Example environment | Purpose |
 | --- | --- | --- |
 | `DATABASE_URL` | `postgres://nextsocops:nextsocops@127.0.0.1:5432/nextsocops` | Primary PostgreSQL 16 database (system of record & transactional outbox) |
 | `ENABLE_CLICKHOUSE` | `true` | Enables ClickHouse OSS analytics, bulk findings, and `/readyz` readiness ping (`false` falls back to PostgreSQL) |
@@ -32,7 +33,7 @@ Copy `.env.example` to `.env` and set server-side credentials (never expose prov
 
 ```bash
 # 0. Create local environment file
-cp .env.example .env
+test -f .env || cp .env.example .env
 
 # 1. Start PostgreSQL 16, ClickHouse OSS 25.3, and local Keycloak OIDC realm (bound to 127.0.0.1)
 docker compose up -d --wait
@@ -44,13 +45,18 @@ docker compose up -d --wait
 #    (provision applies migrations before inserting team/members; nextsocops-api also verifies migrations on startup)
 (cd api && cargo run --bin provision -- dev-keycloak && cargo run --bin seed)
 
-# 4. Start the local offline SLM (on 16 GB Apple Silicon, always pass -c 4096 -np 1)
-llama-server -m hackathon-mds/distil-hackathon/nextsocops-m1/nextsocops-4b-it2.gguf \
-  --jinja -c 4096 -np 1 --host 127.0.0.1 --port 8080 \
-  --chat-template-kwargs '{"enable_thinking": false}'
-
-# 5. Start the REST API + SPA server and the investigation worker (in separate terminals)
+# 4. Serve the API and built console on http://localhost:3000
 (cd api && cargo run --bin nextsocops-api)
+```
+
+For connected investigations, first obtain the GGUF using the [model acquisition guide](../distillabs-slm-nextsocops-m1/README.md#obtain-the-model). Set `MODEL_GGUF` to its absolute filename. Start the model server and the worker in separate terminals from the repository root. Add provider keys to the server environment for the connected stages.
+
+```bash
+llama-server -m "${MODEL_GGUF:?Set MODEL_GGUF to the GGUF path}" --jinja -c 4096 -np 1 \
+  --host 127.0.0.1 --port 8080 --chat-template-kwargs '{"enable_thinking": false}'
+```
+
+```bash
 (cd api && cargo run --bin worker)
 ```
 
@@ -107,8 +113,11 @@ done
 # ClickHouse infrastructure & schema config unit tests
 python3 -m unittest infra/clickhouse/test_infra_config.py
 
-# Rust unit + integration tests (set DATABASE_URL or TEST_DATABASE_URL to exercise DB-backed suites)
-(cd api && cargo test)
+# Rust unit tests
+(cd api && cargo test --locked --lib --bins)
+
+# Integration tests reset tables. Set TEST_DATABASE_URL to a dedicated disposable database.
+(cd api && TEST_DATABASE_URL="${TEST_DATABASE_URL:?Set a disposable database URL}" cargo test --locked -- --test-threads=1)
 
 # Web unit tests, Svelte typecheck, and static build
 (cd web && npm test && npm run check && npm run build)

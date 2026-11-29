@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#121413">
+  <meta name="description" content="Explore the NextSOCOps case console, shift handoffs, evidence-grounded CVE investigations, architecture and local configuration.">
+  <title>NextSOCOps · Project guide</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body id="top">
+<a class="skip" href="#main">Skip to content</a>
+<header><div class="bar">
+  <a class="brand" href="#top"><i class="mark" aria-hidden="true"></i>NextSOCOps</a>
+  <nav aria-label="Project guide"><a href="#architecture">Architecture</a><a href="#implementation">Implementation</a><a href="#configuration">Configuration</a></nav>
+</div></header>
+<main id="main">
+  <div class="hero">
+    <div class="intro">
+      <p class="eyebrow">Security operations console</p>
+      <h1>Keep the case<br>in <em>context.</em></h1>
+      <p class="lead">NextSOCOps gives analysts one place to connect findings, assess CVE applicability, and hand a case to the next shift with its evidence intact.</p>
+      <a class="button" href="#architecture">Explore architecture</a><a class="secondary" href="#configuration">Local setup</a>
+    </div>
+    <figure class="scope">
+      <figcaption><strong>Evidence map</strong><span>Illustrative case</span></figcaption>
+      <div class="screen" role="img" aria-label="Illustrative map linking two local findings F1 and F2 and one public advisory V1 to a single case">
+        <div class="radar"><div class="cross"></div><div class="target">CASE</div>
+          <span class="blip a">F1</span><span class="blip b">F2</span><span class="blip c">V1</span>
+        </div>
+      </div>
+      <div class="legend"><span><i></i> Local finding</span><span><i></i> Public advisory</span></div>
+    </figure>
+  </div>
+  <section id="architecture">
+    <p class="eyebrow">System architecture</p><h2>Inside the console</h2>
+    <p class="summary">Axum serves the static SvelteKit interface and its API on one origin. PostgreSQL owns the case record. Separate processes handle telemetry delivery and investigation work.</p>
+    <div class="stack">
+      <article><span class="layer">Interface</span><h3>SvelteKit</h3><p>TypeScript and Tailwind CSS power the case queue, finding search, handoff editor and investigation panel.</p></article>
+      <article><span class="layer">API &amp; identity</span><h3>Rust / Axum</h3><p>Keycloak authenticates analysts through OIDC with PKCE. The API checks sessions, team membership and mutation permissions.</p></article>
+      <article><span class="layer">Persistence</span><h3>PostgreSQL + ClickHouse</h3><p>SQLx transactions commit workflow state and outbox rows together. A relay copies telemetry to ClickHouse for search and team-level metrics.</p></article>
+      <article><span class="layer">Investigation worker</span><h3>Tokio + llama.cpp</h3><p>A Rust worker leases queued runs from PostgreSQL, gathers advisory evidence and requests a structured draft from the configured model endpoint.</p></article>
+    </div>
+  </section>
+  <section id="implementation">
+    <p class="eyebrow">Implementation</p><h2>From finding to handoff</h2>
+    <div class="rows">
+      <article><h3>Collect the evidence</h3><div><p>Analysts can ingest up to 1,000 findings per request, search them, and link selected findings to a case. The team summary reports finding volume and median and 95th-percentile handoff acknowledgment times.</p><code>POST /api/findings/ingest</code></div></article>
+      <article><h3>Assess applicability</h3><div><p>The analyst approves public query terms. The worker checks Tavily advisories and CISA’s Known Exploited Vulnerabilities catalog. The local Qwen3.5-4B extractor cites finding and advisory IDs and identifies missing facts. Decision 1 can route a draft for deeper Gemini review.</p><code>api/src/providers/worker_engine.rs</code></div></article>
+      <article><h3>Transfer ownership</h3><div><p>Each publication names the revision the analyst edited. A competing update returns a conflict and the editor preserves the draft. The incoming assignee acknowledges a specific revision, leaving a receipt for the outgoing shift.</p><code>api/src/handoffs.rs</code></div></article>
+    </div>
+  </section>
+  <section id="configuration">
+    <p class="eyebrow">Configuration</p><h2>Run it locally</h2>
+    <p class="summary">Start with Docker Compose, Rust and Node.js. The case and handoff workflow runs locally without AI provider keys. Run these commands from the repository root, then open <code>http://localhost:3000</code>.</p>
+    <div class="terminal"><div class="term-title">Local console setup</div><pre><code>cp .env.example .env
+docker compose up -d --wait
+(cd web &amp;&amp; npm ci &amp;&amp; npm run build)
+(cd api &amp;&amp; cargo run --bin provision -- dev-keycloak)
+(cd api &amp;&amp; cargo run --bin seed)
+(cd api &amp;&amp; cargo run --bin nextsocops-api)</code></pre></div>
+    <h3 class="settings">Runtime settings</h3>
+    <p class="summary">The values below come from the example environment. Expand a setting for its effect.</p>
+    <details open><summary><code>ENABLE_CLICKHOUSE</code><span>true</span></summary><p>Enables ClickHouse-backed search and analytics on the local HTTP endpoint at port 8123. Set it to false to use PostgreSQL for those queries.</p></details>
+    <details><summary><code>ENABLE_INVESTIGATIONS</code><span>true</span></summary><p>Allows new investigation requests. To process them, start <code>(cd api &amp;&amp; cargo run --bin worker)</code> in another terminal. Set the flag to false to pause new submissions.</p></details>
+    <details><summary><code>SLM_BASE_URL</code><span>local endpoint</span></summary><p>Defaults to <code>http://127.0.0.1:8080/v1</code>. Start a compatible llama-server with the selected GGUF weights. <code>SLM_MODEL</code> identifies the model to request. Compose starts PostgreSQL, ClickHouse and Keycloak; the model server runs separately.</p></details>
+    <details><summary><code>ENABLE_NEON</code><span>false</span></summary><p>Enables Gemini critique for escalated investigations. Supply <code>GCP_GEMINI_API_KEY</code> for connected Gemini calls and <code>TAVILY_API_KEY</code> for live advisory searches in the server environment.</p></details>
+  </section>
+</main>
+<footer><div class="bar"><a class="brand" href="#top"><i class="mark" aria-hidden="true"></i>NextSOCOps</a><a href="#top">Back to top</a></div></footer>
+</body></html>

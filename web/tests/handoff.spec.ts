@@ -314,3 +314,20 @@ test('analyst bulk-ingests SIEM findings, filters finding lake on case page, lin
   await invDialog.getByRole('button', { name: 'Cancel' }).click();
   await expect(invDialog).toHaveCount(0);
 });
+
+test('case closure and reopening persist after a reload', async ({ page }) => {
+  await signInViaKeycloak(page, 'analyst-a', 'analyst-a-pass');
+  const title = `E2E Case Lifecycle ${Date.now()}`;
+  await page.getByRole('button', { name: 'New case' }).click();
+  await page.getByLabel('Title').fill(title);
+  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await expect(page.getByRole('heading', { name: title })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Close case' }).click();
+  await expect(page.getByText('Case closed.', { exact: true })).toBeVisible();
+  await page.reload();
+  await page.getByRole('button', { name: 'Reopen case' }).click();
+  await expect(page.getByText('Case reopened.', { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Close case' })).toBeVisible();
+});
