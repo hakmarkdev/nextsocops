@@ -5,6 +5,7 @@ A single-team SOC case console for evidence-backed shift handoffs and CVE triage
 - [Project scope and demo journeys](docs/project-scope.md)
 - [Architecture and implementation](docs/project-implementation.md)
 - [Deployment and configuration](docs/project-deploy.md)
+- [Download the 4B GGUF on Hugging Face (access by request)](https://huggingface.co/hakmark/NextSoCOps-4B-GGUF)
 - [Offline model, acquisition and reproduction](distillabs-slm-nextsocops-m1/README.md)
 - [Product evaluation harness](eval/README.md)
 
