@@ -3,7 +3,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::{DateTime, Utc};
 use regex::Regex;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::OnceLock;
@@ -18,7 +18,7 @@ pub const MAX_OPEN_QUESTIONS: usize = 20;
 
 fn cve_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^CVE-\d{4}-\d{4,}$").expect("valid CVE regex"))
+    RE.get_or_init(|| Regex::new(r"^CVE-[0-9]{4}-[0-9]{4,}$").expect("valid CVE regex"))
 }
 
 pub fn is_valid_cve_id(s: &str) -> bool {
@@ -49,9 +49,19 @@ pub struct UpdateCaseRequest {
     pub status: CaseStatus,
 }
 
+fn deserialize_explicit_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer)
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct UpdateAssigneeRequest {
+    #[serde(deserialize_with = "deserialize_explicit_option")]
     pub assignee_id: Option<Uuid>,
+    #[serde(deserialize_with = "deserialize_explicit_option")]
     pub expected_assignee_id: Option<Uuid>,
 }
 
@@ -115,7 +125,7 @@ impl CreateFindingRequest {
                     None
                 } else if !is_valid_cve_id(t) {
                     return Err(ApiError::Unprocessable(
-                        "cve_id must match ^CVE-\\d{4}-\\d{4,}$".to_string(),
+                        "cve_id must match ^CVE-[0-9]{4}-[0-9]{4,}$".to_string(),
                     ));
                 } else {
                     Some(t.to_string())
@@ -289,6 +299,27 @@ pub fn decode_case_cursor(raw: &str) -> Result<(DateTime<Utc>, Uuid), ApiError> 
     Ok((c.updated_at, c.id))
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+struct FindingCursor {
+    observed_at: DateTime<Utc>,
+    id: Uuid,
+}
+
+pub fn encode_finding_cursor(observed_at: DateTime<Utc>, id: Uuid) -> String {
+    let bytes =
+        serde_json::to_vec(&FindingCursor { observed_at, id }).expect("finding cursor serialize");
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+pub fn decode_finding_cursor(raw: &str) -> Result<(DateTime<Utc>, Uuid), ApiError> {
+    let bytes = URL_SAFE_NO_PAD
+        .decode(raw)
+        .map_err(|_| ApiError::Unprocessable("invalid cursor".to_string()))?;
+    let c: FindingCursor = serde_json::from_slice(&bytes)
+        .map_err(|_| ApiError::Unprocessable("invalid cursor".to_string()))?;
+    Ok((c.observed_at, c.id))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,6 +332,44 @@ mod tests {
         assert!(!is_valid_cve_id("CVE-24-6387"));
         assert!(!is_valid_cve_id("CVE-2024-123"));
         assert!(!is_valid_cve_id("CVE-2024-6387; DROP TABLE cases"));
+        // Non-ASCII Unicode digits must be rejected to match PostgreSQL [0-9]
+        assert!(!is_valid_cve_id("CVE-٢٠٢٤-٦٣٨٧"));
+        assert!(!is_valid_cve_id("CVE-２０２４-６３８７"));
+    }
+
+    #[test]
+    fn update_assignee_requires_explicit_keys() {
+        assert!(serde_json::from_str::<UpdateAssigneeRequest>("{}").is_err());
+        assert!(serde_json::from_str::<UpdateAssigneeRequest>(r#"{"assignee_id": null}"#).is_err());
+        assert!(
+            serde_json::from_str::<UpdateAssigneeRequest>(r#"{"expected_assignee_id": null}"#)
+                .is_err()
+        );
+
+        let both_null: UpdateAssigneeRequest =
+            serde_json::from_str(r#"{"assignee_id": null, "expected_assignee_id": null}"#)
+                .unwrap();
+        assert_eq!(both_null.assignee_id, None);
+        assert_eq!(both_null.expected_assignee_id, None);
+
+        let id = Uuid::new_v4();
+        let assigned: UpdateAssigneeRequest = serde_json::from_str(&format!(
+            r#"{{"assignee_id": "{id}", "expected_assignee_id": null}}"#
+        ))
+        .unwrap();
+        assert_eq!(assigned.assignee_id, Some(id));
+        assert_eq!(assigned.expected_assignee_id, None);
+    }
+
+    #[test]
+    fn finding_cursor_roundtrip() {
+        let now = Utc::now();
+        let id = Uuid::new_v4();
+        let enc = encode_finding_cursor(now, id);
+        let (dec_ts, dec_id) = decode_finding_cursor(&enc).unwrap();
+        assert_eq!(dec_ts, now);
+        assert_eq!(dec_id, id);
+        assert!(decode_finding_cursor("not-valid-base64!!!").is_err());
     }
 
     #[test]

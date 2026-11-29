@@ -11,7 +11,7 @@ pub mod schemas;
 
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::routing::{any, get};
+use axum::routing::{any, get, get_service};
 use axum::{Json, Router};
 use config::Config;
 use serde_json::{json, Value};
@@ -32,6 +32,7 @@ impl AppState {
     pub fn new(config: Config, db: PgPool) -> Self {
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("failed to build reqwest client");
         Self {
@@ -68,14 +69,16 @@ pub fn build_router(state: AppState) -> Router {
         .merge(cases::router())
         .merge(handoffs::router())
         .merge(investigations::router())
+        .route("/api", any(api_not_found))
+        .route("/api/", any(api_not_found))
         .route("/api/{*rest}", any(api_not_found))
         .with_state(state);
 
     if let Some(dir) = web_dir {
         let index_file = dir.join("index.html");
         tracing::info!(dir = %dir.display(), "serving static SvelteKit SPA bundle");
-        let spa = ServeDir::new(dir).not_found_service(ServeFile::new(index_file));
-        router.fallback_service(spa)
+        let spa = ServeDir::new(dir).fallback(ServeFile::new(index_file));
+        router.fallback_service(get_service(spa))
     } else {
         router
     }
@@ -93,7 +96,8 @@ async fn readyz(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
     match db::check_ready(&state.db).await {
         Ok(()) => (StatusCode::OK, Json(json!({ "status": "ready" }))),
         Err(err) => {
-            tracing::warn!(error = %err, "readiness check failed");
+            let (kind, sqlstate) = models::sanitize_sqlx_error(&err);
+            tracing::warn!(error_kind = kind, sqlstate = ?sqlstate, "readiness check failed");
             (
                 StatusCode::SERVICE_UNAVAILABLE,
                 Json(json!({ "status": "unavailable" })),
@@ -126,5 +130,89 @@ mod tests {
             resolve_web_build_dir(Some("/tmp/nextsocops-nonexistent-spa-dir")),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn api_root_and_spa_fallback_methods() {
+        use axum::body::Body;
+        use axum::http::{Method, Request};
+        use http_body_util::BodyExt;
+        use sqlx::postgres::PgPoolOptions;
+        use tower::ServiceExt;
+
+        let tmp_dir = PathBuf::from(format!("/tmp/nextsocops-spa-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        std::fs::write(tmp_dir.join("index.html"), "<!doctype html><title>SPA</title>").unwrap();
+
+        let cfg = Config {
+            app_origin: "http://localhost:3000".into(),
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            session_cookie_secure: false,
+            database_url: "postgres://localhost/nextsocops".into(),
+            oidc_issuer_url: "http://localhost:8081/realms/nextsocops".into(),
+            oidc_client_id: "nextsocops-web".into(),
+            oidc_client_secret: "secret".into(),
+            oidc_redirect_uri: "http://localhost:3000/api/auth/callback".into(),
+            tavily_api_key: None,
+            gemini_api_key: None,
+            slm_base_url: "http://127.0.0.1:8080/v1".into(),
+            slm_model: "m".into(),
+            slm_api_key: None,
+            enable_investigations: true,
+            enable_neon: false,
+            web_build_dir: Some(tmp_dir.to_string_lossy().into_owned()),
+        };
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/nextsocops")
+            .unwrap();
+        let app = build_router(AppState::new(cfg, pool));
+
+        // /api, /api/, and /api/missing all return JSON 404 (never SPA HTML)
+        for path in ["/api", "/api/", "/api/does-not-exist"] {
+            let resp = app
+                .clone()
+                .oneshot(Request::builder().method(Method::GET).uri(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "path={path}");
+            let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+            let v: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(v, json!({ "error": "not_found" }), "path={path}");
+        }
+
+        // Non-API GET deep link returns SPA index.html
+        let spa_get = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/cases/deep-link")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(spa_get.status(), StatusCode::OK);
+        let html = String::from_utf8(
+            spa_get.into_body().collect().await.unwrap().to_bytes().to_vec(),
+        )
+        .unwrap();
+        assert!(html.contains("<title>SPA</title>"));
+
+        // Non-API POST does NOT serve index.html (returns 405)
+        let spa_post = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/cases/deep-link")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(spa_post.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

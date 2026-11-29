@@ -1,8 +1,19 @@
 use chrono::{Duration, Utc};
+use clap::Parser;
 use nextsocops_api::db;
 use serde_json::json;
-use sqlx::PgPool;
+use sqlx::PgConnection;
 use uuid::Uuid;
+
+#[derive(Parser)]
+#[command(
+    name = "seed",
+    about = "Seed synthetic NextSOCOps findings and cases for a provisioned team"
+)]
+struct Cli {
+    #[arg(long, default_value = "NextSOCOps Team")]
+    team_name: String,
+}
 
 struct SeedFinding {
     id: &'static str,
@@ -135,17 +146,21 @@ const SEED_CASES: &[SeedCase] = &[
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _ = dotenvy::dotenv();
+    let cli = Cli::parse();
+
     let database_url = std::env::var("DATABASE_URL")
         .map_err(|_| "DATABASE_URL environment variable is required")?;
     let pool = db::connect_pool(&database_url).await?;
+    db::run_migrations(&pool).await?;
 
-    let (team_id, analyst_a, analyst_b) = resolve_analysts(&pool).await?;
+    let mut tx = pool.begin().await?;
+    let (team_id, analyst_a, analyst_b) = resolve_analysts(&mut tx, &cli.team_name).await?;
     let now = Utc::now();
 
     for f in SEED_FINDINGS {
         let fid = Uuid::parse_str(f.id)?;
         let observed = now - Duration::hours(f.hours_ago);
-        sqlx::query(
+        let inserted = sqlx::query(
             r#"
             INSERT INTO findings (id, team_id, source_label, observed_at, summary, source_reference, cve_id, created_by, created_at)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -161,8 +176,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .bind(f.cve_id)
         .bind(analyst_a)
         .bind(observed)
-        .execute(&pool)
+        .execute(&mut *tx)
         .await?;
+
+        if inserted.rows_affected() == 0 {
+            let owner_team: Uuid =
+                sqlx::query_scalar("SELECT team_id FROM findings WHERE id = $1")
+                    .bind(fid)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            if owner_team != team_id {
+                return Err(format!(
+                    "seed finding {fid} already belongs to team {owner_team}, cannot seed into team {team_id}"
+                )
+                .into());
+            }
+        }
     }
 
     for c in SEED_CASES {
@@ -175,7 +204,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let inserted = sqlx::query(
             r#"
             INSERT INTO cases (id, team_id, title, priority, status, created_by, current_assignee_id, created_at, updated_at)
-            VALUES ($1, $2, $3, $4, 'open', $5, $6, $7, $7)
+            VALUES ($1, $2, $3, $4, 'open', $5, $6, NOW(), NOW())
             ON CONFLICT (id) DO NOTHING
             "#,
         )
@@ -185,15 +214,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .bind(c.priority)
         .bind(analyst_a)
         .bind(assignee)
-        .bind(now)
-        .execute(&pool)
+        .execute(&mut *tx)
         .await?;
 
-        if inserted.rows_affected() > 0 {
+        if inserted.rows_affected() == 0 {
+            let owner_team: Uuid = sqlx::query_scalar("SELECT team_id FROM cases WHERE id = $1")
+                .bind(cid)
+                .fetch_one(&mut *tx)
+                .await?;
+            if owner_team != team_id {
+                return Err(format!(
+                    "seed case {cid} already belongs to team {owner_team}, cannot seed into team {team_id}"
+                )
+                .into());
+            }
+        } else {
             sqlx::query(
                 r#"
                 INSERT INTO case_events (id, team_id, case_id, actor_id, event_type, details, created_at)
-                VALUES ($1, $2, $3, $4, 'case_created', $5, $6)
+                VALUES ($1, $2, $3, $4, 'case_created', $5, NOW())
                 "#,
             )
             .bind(Uuid::new_v4())
@@ -201,17 +240,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .bind(cid)
             .bind(analyst_a)
             .bind(json!({ "priority": c.priority, "seeded": true }))
-            .bind(now)
-            .execute(&pool)
+            .execute(&mut *tx)
             .await?;
+
+            if let Some(assignee_id) = assignee {
+                sqlx::query(
+                    r#"
+                    INSERT INTO case_events (id, team_id, case_id, actor_id, event_type, details, created_at)
+                    VALUES ($1, $2, $3, $4, 'case_assigned', $5, NOW())
+                    "#,
+                )
+                .bind(Uuid::new_v4())
+                .bind(team_id)
+                .bind(cid)
+                .bind(analyst_a)
+                .bind(json!({
+                    "previous_assignee_id": null,
+                    "assignee_id": assignee_id,
+                    "seeded": true
+                }))
+                .execute(&mut *tx)
+                .await?;
+            }
         }
 
         for fid_str in c.linked_finding_ids {
             let fid = Uuid::parse_str(fid_str)?;
-            sqlx::query(
+            let linked = sqlx::query(
                 r#"
                 INSERT INTO case_findings (team_id, case_id, finding_id, linked_by, linked_at)
-                VALUES ($1, $2, $3, $4, $5)
+                VALUES ($1, $2, $3, $4, NOW())
                 ON CONFLICT (case_id, finding_id) DO NOTHING
                 "#,
             )
@@ -219,39 +277,73 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .bind(cid)
             .bind(fid)
             .bind(analyst_a)
-            .bind(now)
-            .execute(&pool)
+            .execute(&mut *tx)
             .await?;
+
+            if linked.rows_affected() > 0 {
+                sqlx::query(
+                    r#"
+                    INSERT INTO case_events (id, team_id, case_id, actor_id, event_type, details, created_at)
+                    VALUES ($1, $2, $3, $4, 'finding_linked', $5, NOW())
+                    "#,
+                )
+                .bind(Uuid::new_v4())
+                .bind(team_id)
+                .bind(cid)
+                .bind(analyst_a)
+                .bind(json!({ "finding_id": fid, "seeded": true }))
+                .execute(&mut *tx)
+                .await?;
+            }
         }
     }
 
+    tx.commit().await?;
+
     println!(
-        "seeded {} findings and {} cases for team_id={team_id}",
+        "seeded {} findings and {} cases for team '{}' (team_id={team_id})",
         SEED_FINDINGS.len(),
-        SEED_CASES.len()
+        SEED_CASES.len(),
+        cli.team_name
     );
     Ok(())
 }
 
-async fn resolve_analysts(pool: &PgPool) -> Result<(Uuid, Uuid, Uuid), Box<dyn std::error::Error>> {
-    let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
+async fn resolve_analysts(
+    conn: &mut PgConnection,
+    team_name: &str,
+) -> Result<(Uuid, Uuid, Uuid), Box<dyn std::error::Error>> {
+    let team_id: Uuid = sqlx::query_scalar("SELECT id FROM teams WHERE name = $1")
+        .bind(team_name)
+        .fetch_optional(&mut *conn)
+        .await?
+        .ok_or_else(|| {
+            format!(
+                "team '{team_name}' not found; run `provision dev-keycloak --team-name \"{team_name}\"` first"
+            )
+        })?;
+
+    let rows: Vec<Uuid> = sqlx::query_scalar(
         r#"
-        SELECT team_id, id
+        SELECT id
         FROM members
-        WHERE role = 'analyst' AND active = TRUE
+        WHERE team_id = $1 AND role = 'analyst' AND active = TRUE
         ORDER BY created_at ASC, id ASC
         LIMIT 2
         "#,
     )
-    .fetch_all(pool)
+    .bind(team_id)
+    .fetch_all(&mut *conn)
     .await?;
 
     if rows.is_empty() {
-        return Err("no active analyst members found; run `provision dev-keycloak` first".into());
+        return Err(format!(
+            "no active analyst members found for team '{team_name}'; run `provision dev-keycloak` first"
+        )
+        .into());
     }
-    let team_id = rows[0].0;
-    let analyst_a = rows[0].1;
-    let analyst_b = rows.get(1).map(|r| r.1).unwrap_or(analyst_a);
+    let analyst_a = rows[0];
+    let analyst_b = rows.get(1).copied().unwrap_or(analyst_a);
     Ok((team_id, analyst_a, analyst_b))
 }
 

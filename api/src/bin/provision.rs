@@ -62,6 +62,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let database_url = std::env::var("DATABASE_URL")
         .map_err(|_| "DATABASE_URL environment variable is required")?;
     let pool = db::connect_pool(&database_url).await?;
+    db::run_migrations(&pool).await?;
 
     match cli.command {
         Commands::Member {
@@ -76,7 +77,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let member_id = upsert_member(
                 &pool,
                 team_id,
-                issuer.trim_end_matches('/'),
+                issuer.trim(),
                 &subject,
                 &display_name,
                 role.as_str(),
@@ -90,7 +91,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
         Commands::DevKeycloak { team_name, issuer } => {
-            let issuer = issuer.trim_end_matches('/');
+            let issuer = issuer.trim();
             let team_id = upsert_team(&pool, &team_name).await?;
             let defaults = [
                 (
@@ -124,21 +125,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn upsert_team(pool: &PgPool, name: &str) -> Result<Uuid, sqlx::Error> {
-    if let Some(id) = sqlx::query_scalar::<_, Uuid>("SELECT id FROM teams WHERE name = $1")
-        .bind(name)
-        .fetch_optional(pool)
-        .await?
-    {
-        return Ok(id);
-    }
-
     let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO teams (id, name) VALUES ($1, $2)")
-        .bind(id)
-        .bind(name)
-        .execute(pool)
-        .await?;
-    Ok(id)
+    let returned: Uuid = sqlx::query_scalar(
+        r#"
+        INSERT INTO teams (id, name)
+        VALUES ($1, $2)
+        ON CONFLICT (name) DO UPDATE
+        SET name = EXCLUDED.name
+        RETURNING id
+        "#,
+    )
+    .bind(id)
+    .bind(name)
+    .fetch_one(pool)
+    .await?;
+    Ok(returned)
 }
 
 async fn upsert_member(

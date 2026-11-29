@@ -1,15 +1,16 @@
-use crate::auth::{require_analyst, require_csrf_and_origin, AuthUser, MemberRole};
+use crate::auth::{AnalystCsrfUser, AuthUser, MemberRole};
 use crate::models::{
-    compute_handoff_state, ApiError, CaseDetailResponse, CaseEventView, CaseListItem, CaseStatus,
-    FindingView, MemberSummary, Priority,
+    compute_handoff_state, ApiError, ApiJson, ApiPath, ApiQuery, CaseDetailResponse,
+    CaseEventView, CaseListItem, CaseStatus, FindingView, MemberSummary, Priority,
 };
 use crate::schemas::{
-    decode_case_cursor, encode_case_cursor, CreateCaseRequest, CreateFindingRequest,
-    UpdateAssigneeRequest, UpdateCaseRequest,
+    decode_case_cursor, decode_finding_cursor, encode_case_cursor, encode_finding_cursor,
+    CreateCaseRequest, CreateFindingRequest, UpdateAssigneeRequest, UpdateCaseRequest,
 };
 use crate::AppState;
-use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::State;
+use axum::http::{HeaderName, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, put};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
@@ -20,6 +21,8 @@ use uuid::Uuid;
 
 const DEFAULT_PAGE_LIMIT: i64 = 20;
 const MAX_PAGE_LIMIT: i64 = 100;
+const DEFAULT_FINDINGS_LIMIT: i64 = 100;
+const MAX_FINDINGS_LIMIT: i64 = 200;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -37,6 +40,12 @@ pub fn router() -> Router<AppState> {
 pub struct ListCasesQuery {
     pub assignee: Option<String>,
     pub status: Option<String>,
+    pub cursor: Option<String>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListFindingsQuery {
     pub cursor: Option<String>,
     pub limit: Option<i64>,
 }
@@ -74,13 +83,24 @@ pub fn clamp_limit(limit: Option<i64>) -> i64 {
     limit.unwrap_or(DEFAULT_PAGE_LIMIT).clamp(1, MAX_PAGE_LIMIT)
 }
 
+pub fn clamp_findings_limit(limit: Option<i64>) -> i64 {
+    limit
+        .unwrap_or(DEFAULT_FINDINGS_LIMIT)
+        .clamp(1, MAX_FINDINGS_LIMIT)
+}
+
 async fn list_cases(
     State(state): State<AppState>,
     user: AuthUser,
-    Query(query): Query<ListCasesQuery>,
+    ApiQuery(query): ApiQuery<ListCasesQuery>,
 ) -> Result<Json<ListCasesResponse>, ApiError> {
     let assignee_filter = AssigneeFilter::parse(query.assignee.as_deref(), user.member_id)?;
-    let status_filter = match query.status.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let status_filter = match query
+        .status
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         None => None,
         Some(s) => Some(
             CaseStatus::parse(s)
@@ -192,22 +212,19 @@ async fn list_cases(
 
 async fn create_case(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    user: AuthUser,
-    Json(body): Json<CreateCaseRequest>,
+    AnalystCsrfUser(user): AnalystCsrfUser,
+    ApiJson(body): ApiJson<CreateCaseRequest>,
 ) -> Result<(StatusCode, Json<CaseListItem>), ApiError> {
-    require_csrf_and_origin(&headers, &state.config.app_origin, &user.csrf_token)?;
-    require_analyst(&user)?;
     let title = body.validate()?;
 
     let mut tx = state.db.begin().await?;
     let case_id = Uuid::new_v4();
-    let now = Utc::now();
 
-    sqlx::query(
+    let ts_row = sqlx::query(
         r#"
         INSERT INTO cases (id, team_id, title, priority, status, created_by, created_at, updated_at)
-        VALUES ($1, $2, $3, $4, 'open', $5, $6, $6)
+        VALUES ($1, $2, $3, $4, 'open', $5, NOW(), NOW())
+        RETURNING created_at, updated_at
         "#,
     )
     .bind(case_id)
@@ -215,9 +232,11 @@ async fn create_case(
     .bind(&title)
     .bind(body.priority.as_str())
     .bind(user.member_id)
-    .bind(now)
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
+
+    let created_at: DateTime<Utc> = ts_row.try_get("created_at")?;
+    let updated_at: DateTime<Utc> = ts_row.try_get("updated_at")?;
 
     sqlx::query(
         r#"
@@ -230,7 +249,7 @@ async fn create_case(
     .bind(case_id)
     .bind(user.member_id)
     .bind(json!({ "priority": body.priority.as_str() }))
-    .bind(now)
+    .bind(created_at)
     .execute(&mut *tx)
     .await?;
 
@@ -248,8 +267,8 @@ async fn create_case(
             current_assignee_name: None,
             latest_revision: None,
             handoff_state: None,
-            created_at: now,
-            updated_at: now,
+            created_at,
+            updated_at,
         }),
     ))
 }
@@ -257,8 +276,13 @@ async fn create_case(
 async fn get_case(
     State(state): State<AppState>,
     user: AuthUser,
-    Path(case_id): Path<Uuid>,
+    ApiPath(case_id): ApiPath<Uuid>,
 ) -> Result<Json<CaseDetailResponse>, ApiError> {
+    let mut tx = state.db.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+
     let row = sqlx::query(
         r#"
         SELECT
@@ -278,7 +302,7 @@ async fn get_case(
     )
     .bind(case_id)
     .bind(user.team_id)
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await?
     .ok_or(ApiError::NotFound)?;
 
@@ -301,7 +325,7 @@ async fn get_case(
     )
     .bind(case_id)
     .bind(user.team_id)
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await?;
 
     let mut findings = Vec::with_capacity(finding_rows.len());
@@ -336,7 +360,7 @@ async fn get_case(
     )
     .bind(case_id)
     .bind(user.team_id)
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await?;
 
     let mut events = Vec::with_capacity(event_rows.len());
@@ -361,7 +385,7 @@ async fn get_case(
         "#,
     )
     .bind(user.team_id)
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await?;
 
     let mut team_members = Vec::with_capacity(member_rows.len());
@@ -374,6 +398,8 @@ async fn get_case(
             active: mr.try_get("active")?,
         });
     }
+
+    tx.commit().await?;
 
     let priority_str: String = row.try_get("priority")?;
     let status_str: String = row.try_get("status")?;
@@ -396,18 +422,14 @@ async fn get_case(
 
 async fn update_case(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    user: AuthUser,
-    Path(case_id): Path<Uuid>,
-    Json(body): Json<UpdateCaseRequest>,
+    AnalystCsrfUser(user): AnalystCsrfUser,
+    ApiPath(case_id): ApiPath<Uuid>,
+    ApiJson(body): ApiJson<UpdateCaseRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    require_csrf_and_origin(&headers, &state.config.app_origin, &user.csrf_token)?;
-    require_analyst(&user)?;
-
     let mut tx = state.db.begin().await?;
     let row = sqlx::query(
         r#"
-        SELECT status
+        SELECT status, updated_at
         FROM cases
         WHERE id = $1 AND team_id = $2
         FOR UPDATE
@@ -420,16 +442,17 @@ async fn update_case(
     .ok_or(ApiError::NotFound)?;
 
     let current_status: String = row.try_get("status")?;
+    let existing_updated_at: DateTime<Utc> = row.try_get("updated_at")?;
     let target_status = body.status.as_str();
-    let now = Utc::now();
 
-    if current_status != target_status {
-        sqlx::query("UPDATE cases SET status = $1, updated_at = $2 WHERE id = $3")
-            .bind(target_status)
-            .bind(now)
-            .bind(case_id)
-            .execute(&mut *tx)
-            .await?;
+    let updated_at = if current_status != target_status {
+        let new_updated_at: DateTime<Utc> = sqlx::query_scalar(
+            "UPDATE cases SET status = $1, updated_at = NOW() WHERE id = $2 RETURNING updated_at",
+        )
+        .bind(target_status)
+        .bind(case_id)
+        .fetch_one(&mut *tx)
+        .await?;
 
         let event_type = match body.status {
             CaseStatus::Closed => "case_closed",
@@ -446,34 +469,34 @@ async fn update_case(
         .bind(case_id)
         .bind(user.member_id)
         .bind(event_type)
-        .bind(now)
+        .bind(new_updated_at)
         .execute(&mut *tx)
         .await?;
-    }
+
+        new_updated_at
+    } else {
+        existing_updated_at
+    };
 
     tx.commit().await?;
 
     Ok(Json(json!({
         "id": case_id,
         "status": target_status,
-        "updated_at": now
+        "updated_at": updated_at
     })))
 }
 
 async fn update_assignee(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    user: AuthUser,
-    Path(case_id): Path<Uuid>,
-    Json(body): Json<UpdateAssigneeRequest>,
+    AnalystCsrfUser(user): AnalystCsrfUser,
+    ApiPath(case_id): ApiPath<Uuid>,
+    ApiJson(body): ApiJson<UpdateAssigneeRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    require_csrf_and_origin(&headers, &state.config.app_origin, &user.csrf_token)?;
-    require_analyst(&user)?;
-
     let mut tx = state.db.begin().await?;
     let row = sqlx::query(
         r#"
-        SELECT status, current_assignee_id
+        SELECT status, current_assignee_id, updated_at
         FROM cases
         WHERE id = $1 AND team_id = $2
         FOR UPDATE
@@ -491,13 +514,24 @@ async fn update_assignee(
     }
 
     let current_assignee_id: Option<Uuid> = row.try_get("current_assignee_id")?;
+    let existing_updated_at: DateTime<Utc> = row.try_get("updated_at")?;
     if current_assignee_id != body.expected_assignee_id {
         return Err(ApiError::Conflict("assignee_conflict"));
     }
 
+    // No-op: skip updating updated_at and skip emitting a bogus case_assigned event
+    if current_assignee_id == body.assignee_id {
+        tx.commit().await?;
+        return Ok(Json(json!({
+            "id": case_id,
+            "current_assignee_id": current_assignee_id,
+            "updated_at": existing_updated_at
+        })));
+    }
+
     if let Some(target_id) = body.assignee_id {
         let active: Option<bool> = sqlx::query_scalar(
-            "SELECT active FROM members WHERE id = $1 AND team_id = $2",
+            "SELECT active FROM members WHERE id = $1 AND team_id = $2 FOR SHARE",
         )
         .bind(target_id)
         .bind(user.team_id)
@@ -514,13 +548,13 @@ async fn update_assignee(
         }
     }
 
-    let now = Utc::now();
-    sqlx::query("UPDATE cases SET current_assignee_id = $1, updated_at = $2 WHERE id = $3")
-        .bind(body.assignee_id)
-        .bind(now)
-        .bind(case_id)
-        .execute(&mut *tx)
-        .await?;
+    let updated_at: DateTime<Utc> = sqlx::query_scalar(
+        "UPDATE cases SET current_assignee_id = $1, updated_at = NOW() WHERE id = $2 RETURNING updated_at",
+    )
+    .bind(body.assignee_id)
+    .bind(case_id)
+    .fetch_one(&mut *tx)
+    .await?;
 
     sqlx::query(
         r#"
@@ -536,7 +570,7 @@ async fn update_assignee(
         "previous_assignee_id": current_assignee_id,
         "assignee_id": body.assignee_id
     }))
-    .bind(now)
+    .bind(updated_at)
     .execute(&mut *tx)
     .await?;
 
@@ -545,27 +579,23 @@ async fn update_assignee(
     Ok(Json(json!({
         "id": case_id,
         "current_assignee_id": body.assignee_id,
-        "updated_at": now
+        "updated_at": updated_at
     })))
 }
 
 async fn create_finding(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    user: AuthUser,
-    Json(body): Json<CreateFindingRequest>,
+    AnalystCsrfUser(user): AnalystCsrfUser,
+    ApiJson(body): ApiJson<CreateFindingRequest>,
 ) -> Result<(StatusCode, Json<FindingView>), ApiError> {
-    require_csrf_and_origin(&headers, &state.config.app_origin, &user.csrf_token)?;
-    require_analyst(&user)?;
     let valid = body.validate()?;
-
     let id = Uuid::new_v4();
-    let now = Utc::now();
 
-    sqlx::query(
+    let ts_row = sqlx::query(
         r#"
         INSERT INTO findings (id, team_id, source_label, observed_at, summary, source_reference, cve_id, created_by, created_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
+        RETURNING observed_at, created_at
         "#,
     )
     .bind(id)
@@ -576,21 +606,23 @@ async fn create_finding(
     .bind(&valid.source_reference)
     .bind(&valid.cve_id)
     .bind(user.member_id)
-    .bind(now)
-    .execute(&state.db)
+    .fetch_one(&state.db)
     .await?;
+
+    let observed_at: DateTime<Utc> = ts_row.try_get("observed_at")?;
+    let created_at: DateTime<Utc> = ts_row.try_get("created_at")?;
 
     Ok((
         StatusCode::CREATED,
         Json(FindingView {
             id,
             source_label: valid.source_label,
-            observed_at: valid.observed_at,
+            observed_at,
             summary: valid.summary,
             source_reference: valid.source_reference,
             cve_id: valid.cve_id,
             created_by: user.member_id,
-            created_at: now,
+            created_at,
         }),
     ))
 }
@@ -598,22 +630,38 @@ async fn create_finding(
 async fn list_findings(
     State(state): State<AppState>,
     user: AuthUser,
-) -> Result<Json<Vec<FindingView>>, ApiError> {
+    ApiQuery(query): ApiQuery<ListFindingsQuery>,
+) -> Result<Response, ApiError> {
+    let cursor = match query.cursor.as_deref().filter(|s| !s.is_empty()) {
+        None => None,
+        Some(c) => Some(decode_finding_cursor(c)?),
+    };
+    let limit = clamp_findings_limit(query.limit);
+    let fetch_limit = limit + 1;
+
     let rows = sqlx::query(
         r#"
         SELECT id, source_label, observed_at, summary, source_reference, cve_id, created_by, created_at
         FROM findings
         WHERE team_id = $1
+          AND (
+              $2::timestamptz IS NULL
+              OR (observed_at, id) < ($2, $3)
+          )
         ORDER BY observed_at DESC, id DESC
-        LIMIT 200
+        LIMIT $4
         "#,
     )
     .bind(user.team_id)
+    .bind(cursor.map(|(ts, _)| ts))
+    .bind(cursor.map(|(_, id)| id))
+    .bind(fetch_limit)
     .fetch_all(&state.db)
     .await?;
 
-    let mut out = Vec::with_capacity(rows.len());
-    for r in rows {
+    let has_more = rows.len() as i64 > limit;
+    let mut out = Vec::with_capacity(rows.len().min(limit as usize));
+    for r in rows.into_iter().take(limit as usize) {
         out.push(FindingView {
             id: r.try_get("id")?,
             source_label: r.try_get("source_label")?,
@@ -625,18 +673,29 @@ async fn list_findings(
             created_at: r.try_get("created_at")?,
         });
     }
-    Ok(Json(out))
+
+    let next_cursor = if has_more {
+        out.last()
+            .map(|last| encode_finding_cursor(last.observed_at, last.id))
+    } else {
+        None
+    };
+
+    let mut resp = Json(out).into_response();
+    if let Some(cur) = next_cursor {
+        if let Ok(val) = HeaderValue::from_str(&cur) {
+            resp.headers_mut()
+                .insert(HeaderName::from_static("x-next-cursor"), val);
+        }
+    }
+    Ok(resp)
 }
 
 async fn link_finding(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    user: AuthUser,
-    Path((case_id, finding_id)): Path<(Uuid, Uuid)>,
+    AnalystCsrfUser(user): AnalystCsrfUser,
+    ApiPath((case_id, finding_id)): ApiPath<(Uuid, Uuid)>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    require_csrf_and_origin(&headers, &state.config.app_origin, &user.csrf_token)?;
-    require_analyst(&user)?;
-
     let mut tx = state.db.begin().await?;
     let status: String = sqlx::query_scalar(
         "SELECT status FROM cases WHERE id = $1 AND team_id = $2 FOR UPDATE",
@@ -662,11 +721,10 @@ async fn link_finding(
         return Err(ApiError::NotFound);
     }
 
-    let now = Utc::now();
     let res = sqlx::query(
         r#"
         INSERT INTO case_findings (team_id, case_id, finding_id, linked_by, linked_at)
-        VALUES ($1, $2, $3, $4, $5)
+        VALUES ($1, $2, $3, $4, NOW())
         ON CONFLICT (case_id, finding_id) DO NOTHING
         "#,
     )
@@ -674,16 +732,16 @@ async fn link_finding(
     .bind(case_id)
     .bind(finding_id)
     .bind(user.member_id)
-    .bind(now)
     .execute(&mut *tx)
     .await?;
 
     if res.rows_affected() > 0 {
-        sqlx::query("UPDATE cases SET updated_at = $1 WHERE id = $2")
-            .bind(now)
-            .bind(case_id)
-            .execute(&mut *tx)
-            .await?;
+        let updated_at: DateTime<Utc> = sqlx::query_scalar(
+            "UPDATE cases SET updated_at = NOW() WHERE id = $1 RETURNING updated_at",
+        )
+        .bind(case_id)
+        .fetch_one(&mut *tx)
+        .await?;
 
         sqlx::query(
             r#"
@@ -696,7 +754,7 @@ async fn link_finding(
         .bind(case_id)
         .bind(user.member_id)
         .bind(json!({ "finding_id": finding_id }))
-        .bind(now)
+        .bind(updated_at)
         .execute(&mut *tx)
         .await?;
     }
@@ -712,13 +770,9 @@ async fn link_finding(
 
 async fn detach_finding(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    user: AuthUser,
-    Path((case_id, finding_id)): Path<(Uuid, Uuid)>,
+    AnalystCsrfUser(user): AnalystCsrfUser,
+    ApiPath((case_id, finding_id)): ApiPath<(Uuid, Uuid)>,
 ) -> Result<StatusCode, ApiError> {
-    require_csrf_and_origin(&headers, &state.config.app_origin, &user.csrf_token)?;
-    require_analyst(&user)?;
-
     let mut tx = state.db.begin().await?;
     let status: String = sqlx::query_scalar(
         "SELECT status FROM cases WHERE id = $1 AND team_id = $2 FOR UPDATE",
@@ -743,12 +797,12 @@ async fn detach_finding(
     .await?;
 
     if res.rows_affected() > 0 {
-        let now = Utc::now();
-        sqlx::query("UPDATE cases SET updated_at = $1 WHERE id = $2")
-            .bind(now)
-            .bind(case_id)
-            .execute(&mut *tx)
-            .await?;
+        let updated_at: DateTime<Utc> = sqlx::query_scalar(
+            "UPDATE cases SET updated_at = NOW() WHERE id = $1 RETURNING updated_at",
+        )
+        .bind(case_id)
+        .fetch_one(&mut *tx)
+        .await?;
 
         sqlx::query(
             r#"
@@ -761,7 +815,7 @@ async fn detach_finding(
         .bind(case_id)
         .bind(user.member_id)
         .bind(json!({ "finding_id": finding_id }))
-        .bind(now)
+        .bind(updated_at)
         .execute(&mut *tx)
         .await?;
     }
@@ -805,5 +859,9 @@ mod tests {
         assert_eq!(clamp_limit(Some(0)), 1);
         assert_eq!(clamp_limit(Some(500)), MAX_PAGE_LIMIT);
         assert_eq!(clamp_limit(Some(35)), 35);
+
+        assert_eq!(clamp_findings_limit(None), DEFAULT_FINDINGS_LIMIT);
+        assert_eq!(clamp_findings_limit(Some(0)), 1);
+        assert_eq!(clamp_findings_limit(Some(500)), MAX_FINDINGS_LIMIT);
     }
 }

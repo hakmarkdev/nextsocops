@@ -1,15 +1,15 @@
-use crate::auth::{require_analyst, require_csrf_and_origin, AuthUser};
+use crate::auth::{AnalystCsrfUser, AuthUser, CsrfAuthUser};
 use crate::cases::clamp_limit;
 use crate::models::{
-    compute_handoff_state, AcknowledgmentResponse, ApiError, FindingView, HandoffCitationView,
-    HandoffRevisionView,
+    compute_handoff_state, AcknowledgmentResponse, ApiError, ApiJson, ApiPath, ApiQuery,
+    FindingView, HandoffCitationView, HandoffRevisionView,
 };
 use crate::schemas::{
     canonical_handoff_digest, CitationInput, PublishHandoffRequest, StoredHandoffPayload,
 };
 use crate::AppState;
-use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::State;
+use axum::http::StatusCode;
 use axum::routing::{get, put};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
@@ -65,6 +65,9 @@ pub fn evaluate_ack_rules(
     }
     if recipient_id != actor_id {
         return Err(ApiError::Forbidden("not_addressed_recipient"));
+    }
+    if acknowledged_by.is_some() {
+        return Err(ApiError::Conflict("already_acknowledged"));
     }
     if case_status != "open" {
         return Err(ApiError::Conflict("case_closed"));
@@ -233,16 +236,19 @@ fn row_to_revision_view(
 async fn get_current_handoff(
     State(state): State<AppState>,
     user: AuthUser,
-    Path(case_id): Path<Uuid>,
+    ApiPath(case_id): ApiPath<Uuid>,
 ) -> Result<Json<Option<HandoffRevisionView>>, ApiError> {
-    let mut conn = state.db.acquire().await?;
+    let mut tx = state.db.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await?;
 
     let case_row = sqlx::query(
         "SELECT current_assignee_id FROM cases WHERE id = $1 AND team_id = $2",
     )
     .bind(case_id)
     .bind(user.team_id)
-    .fetch_optional(&mut *conn)
+    .fetch_optional(&mut *tx)
     .await?
     .ok_or(ApiError::NotFound)?;
 
@@ -252,16 +258,17 @@ async fn get_current_handoff(
     )
     .bind(user.team_id)
     .bind(case_id)
-    .fetch_one(&mut *conn)
+    .fetch_one(&mut *tx)
     .await?;
 
     let Some(rev) = latest_rev else {
+        tx.commit().await?;
         return Ok(Json(None));
     };
 
-    let linked = load_linked_findings_map(&mut conn, user.team_id, case_id).await?;
+    let linked = load_linked_findings_map(&mut tx, user.team_id, case_id).await?;
     let view = load_revision_view(
-        &mut conn,
+        &mut tx,
         user.team_id,
         case_id,
         rev,
@@ -269,23 +276,27 @@ async fn get_current_handoff(
         &linked,
     )
     .await?;
+    tx.commit().await?;
     Ok(Json(Some(view)))
 }
 
 async fn get_handoff_history(
     State(state): State<AppState>,
     user: AuthUser,
-    Path(case_id): Path<Uuid>,
-    Query(query): Query<HistoryQuery>,
+    ApiPath(case_id): ApiPath<Uuid>,
+    ApiQuery(query): ApiQuery<HistoryQuery>,
 ) -> Result<Json<HandoffHistoryResponse>, ApiError> {
-    let mut conn = state.db.acquire().await?;
+    let mut tx = state.db.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await?;
 
     let case_row = sqlx::query(
         "SELECT current_assignee_id FROM cases WHERE id = $1 AND team_id = $2",
     )
     .bind(case_id)
     .bind(user.team_id)
-    .fetch_optional(&mut *conn)
+    .fetch_optional(&mut *tx)
     .await?
     .ok_or(ApiError::NotFound)?;
     let current_assignee_id: Option<Uuid> = case_row.try_get("current_assignee_id")?;
@@ -323,10 +334,12 @@ async fn get_handoff_history(
     .bind(case_id)
     .bind(query.before_revision)
     .bind(fetch_limit)
-    .fetch_all(&mut *conn)
+    .fetch_all(&mut *tx)
     .await?;
 
-    let linked = load_linked_findings_map(&mut conn, user.team_id, case_id).await?;
+    let linked = load_linked_findings_map(&mut tx, user.team_id, case_id).await?;
+    tx.commit().await?;
+
     let has_more = rows.len() as i64 > limit;
 
     let mut items = Vec::with_capacity(rows.len().min(limit as usize));
@@ -348,14 +361,10 @@ async fn get_handoff_history(
 
 async fn publish_handoff(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    user: AuthUser,
-    Path(case_id): Path<Uuid>,
-    Json(body): Json<PublishHandoffRequest>,
+    AnalystCsrfUser(user): AnalystCsrfUser,
+    ApiPath(case_id): ApiPath<Uuid>,
+    ApiJson(body): ApiJson<PublishHandoffRequest>,
 ) -> Result<(StatusCode, Json<HandoffRevisionView>), ApiError> {
-    require_csrf_and_origin(&headers, &state.config.app_origin, &user.csrf_token)?;
-    require_analyst(&user)?;
-
     let payload = body.validate()?;
     let request_digest =
         canonical_handoff_digest(body.expected_revision, body.recipient_id, &payload);
@@ -420,7 +429,7 @@ async fn publish_handoff(
     let assignee_id = current_assignee_id.ok_or(ApiError::Conflict("case_unassigned"))?;
 
     let assignee_active: Option<bool> = sqlx::query_scalar(
-        "SELECT active FROM members WHERE id = $1 AND team_id = $2",
+        "SELECT active FROM members WHERE id = $1 AND team_id = $2 FOR SHARE",
     )
     .bind(assignee_id)
     .bind(user.team_id)
@@ -457,16 +466,16 @@ async fn publish_handoff(
     }
 
     let next_rev = latest_rev + 1;
-    let now = Utc::now();
     let payload_json = serde_json::to_value(&payload).map_err(|_| ApiError::Internal)?;
 
-    sqlx::query(
+    let published_at: DateTime<Utc> = sqlx::query_scalar(
         r#"
         INSERT INTO handoff_revisions (
             case_id, team_id, revision, request_id, request_digest,
             author_id, recipient_id, published_at, payload
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), $8)
+        RETURNING published_at
         "#,
     )
     .bind(case_id)
@@ -476,13 +485,12 @@ async fn publish_handoff(
     .bind(&request_digest)
     .bind(user.member_id)
     .bind(body.recipient_id)
-    .bind(now)
     .bind(&payload_json)
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
 
     sqlx::query("UPDATE cases SET updated_at = $1 WHERE id = $2")
-        .bind(now)
+        .bind(published_at)
         .bind(case_id)
         .execute(&mut *tx)
         .await?;
@@ -499,7 +507,7 @@ async fn publish_handoff(
     .bind(user.member_id)
     .bind(next_rev)
     .bind(json!({ "recipient_id": body.recipient_id }))
-    .bind(now)
+    .bind(published_at)
     .execute(&mut *tx)
     .await?;
 
@@ -519,12 +527,9 @@ async fn publish_handoff(
 
 async fn acknowledge_handoff(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    user: AuthUser,
-    Path((case_id, revision)): Path<(Uuid, i32)>,
+    CsrfAuthUser(user): CsrfAuthUser,
+    ApiPath((case_id, revision)): ApiPath<(Uuid, i32)>,
 ) -> Result<Json<AcknowledgmentResponse>, ApiError> {
-    require_csrf_and_origin(&headers, &state.config.app_origin, &user.csrf_token)?;
-
     let mut tx = state.db.begin().await?;
 
     let case_row = sqlx::query(
@@ -588,24 +593,24 @@ async fn acknowledge_handoff(
             }))
         }
         AckDecision::RecordNewReceipt => {
-            let now = Utc::now();
-            sqlx::query(
+            let stored_ack_at: DateTime<Utc> = sqlx::query_scalar(
                 r#"
                 UPDATE handoff_revisions
-                SET acknowledged_by = $1, acknowledged_at = $2
-                WHERE team_id = $3 AND case_id = $4 AND revision = $5
+                SET acknowledged_by = $1, acknowledged_at = NOW()
+                WHERE team_id = $2 AND case_id = $3 AND revision = $4 AND acknowledged_by IS NULL
+                RETURNING acknowledged_at
                 "#,
             )
             .bind(user.member_id)
-            .bind(now)
             .bind(user.team_id)
             .bind(case_id)
             .bind(revision)
-            .execute(&mut *tx)
-            .await?;
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(ApiError::Conflict("already_acknowledged"))?;
 
             sqlx::query("UPDATE cases SET updated_at = $1 WHERE id = $2")
-                .bind(now)
+                .bind(stored_ack_at)
                 .bind(case_id)
                 .execute(&mut *tx)
                 .await?;
@@ -621,7 +626,7 @@ async fn acknowledge_handoff(
             .bind(case_id)
             .bind(user.member_id)
             .bind(revision)
-            .bind(now)
+            .bind(stored_ack_at)
             .execute(&mut *tx)
             .await?;
 
@@ -630,7 +635,7 @@ async fn acknowledge_handoff(
                 case_id,
                 revision,
                 acknowledged_by: user.member_id,
-                acknowledged_at: now,
+                acknowledged_at: stored_ack_at,
             }))
         }
     }
@@ -644,6 +649,7 @@ mod tests {
     fn ack_precedence_covers_all_edge_cases() {
         let alice = Uuid::new_v4();
         let bob = Uuid::new_v4();
+        let carol = Uuid::new_v4();
 
         // Happy path
         assert_eq!(
@@ -661,6 +667,12 @@ mod tests {
         assert!(matches!(
             evaluate_ack_rules(alice, bob, None, "open", Some(bob), 1, 1),
             Err(ApiError::Forbidden("not_addressed_recipient"))
+        ));
+
+        // Defense-in-depth: if acknowledged_by is already set to someone else, reject with 409
+        assert!(matches!(
+            evaluate_ack_rules(bob, bob, Some(carol), "open", Some(bob), 1, 1),
+            Err(ApiError::Conflict("already_acknowledged"))
         ));
 
         // Closed case gets 409

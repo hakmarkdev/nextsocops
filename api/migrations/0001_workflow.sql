@@ -95,6 +95,7 @@ CREATE TABLE handoff_revisions (
     PRIMARY KEY (case_id, revision),
     UNIQUE (case_id, request_id),
     CHECK ((acknowledged_by IS NULL) = (acknowledged_at IS NULL)),
+    CHECK (acknowledged_by IS NULL OR acknowledged_by = recipient_id),
     FOREIGN KEY (team_id, case_id) REFERENCES cases(team_id, id) ON DELETE CASCADE,
     FOREIGN KEY (team_id, author_id) REFERENCES members(team_id, id),
     FOREIGN KEY (team_id, recipient_id) REFERENCES members(team_id, id),
@@ -102,6 +103,40 @@ CREATE TABLE handoff_revisions (
 );
 
 CREATE INDEX idx_handoff_revisions_case_rev_desc ON handoff_revisions (case_id, revision DESC);
+
+CREATE OR REPLACE FUNCTION enforce_handoff_revision_immutability()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF NEW.case_id IS DISTINCT FROM OLD.case_id
+       OR NEW.team_id IS DISTINCT FROM OLD.team_id
+       OR NEW.revision IS DISTINCT FROM OLD.revision
+       OR NEW.request_id IS DISTINCT FROM OLD.request_id
+       OR NEW.request_digest IS DISTINCT FROM OLD.request_digest
+       OR NEW.author_id IS DISTINCT FROM OLD.author_id
+       OR NEW.recipient_id IS DISTINCT FROM OLD.recipient_id
+       OR NEW.published_at IS DISTINCT FROM OLD.published_at
+       OR NEW.payload IS DISTINCT FROM OLD.payload
+    THEN
+        RAISE EXCEPTION 'handoff_revisions publication columns are immutable'
+            USING ERRCODE = '23514';
+    END IF;
+
+    IF OLD.acknowledged_by IS NOT NULL
+       AND (NEW.acknowledged_by IS DISTINCT FROM OLD.acknowledged_by
+            OR NEW.acknowledged_at IS DISTINCT FROM OLD.acknowledged_at)
+    THEN
+        RAISE EXCEPTION 'handoff_revisions acknowledgment receipt is immutable once set'
+            USING ERRCODE = '23514';
+    END IF;
+
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_handoff_revisions_immutable
+BEFORE UPDATE ON handoff_revisions
+FOR EACH ROW
+EXECUTE FUNCTION enforce_handoff_revision_immutability();
 
 CREATE TABLE case_events (
     id UUID PRIMARY KEY,
