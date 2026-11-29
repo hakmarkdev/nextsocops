@@ -9,6 +9,7 @@ use common::{
     create_member_in_team, create_team_and_member, maybe_test_pool, send_json, send_request_raw,
     test_config, TEST_ORIGIN,
 };
+use nextsocops_api::analytics::AnalyticsSummaryResponse;
 use nextsocops_api::cases::{
     ch_finding_to_view, escape_like_pattern, BulkIngestFindingsResponse,
 };
@@ -69,6 +70,34 @@ async fn spawn_mock_clickhouse(state: MockChState) -> String {
 
                     if state.fail_queries.load(Ordering::SeqCst) {
                         return (StatusCode::INTERNAL_SERVER_ERROR, "ch_down".to_string());
+                    }
+
+                    if body.contains("GROUP BY cve_id") {
+                        return (
+                            StatusCode::OK,
+                            "{\"cve_id\":\"CVE-2024-6387\",\"count\":\"3\"}\n".to_string(),
+                        );
+                    }
+                    if body.contains("findings_total") {
+                        return (
+                            StatusCode::OK,
+                            "{\"findings_total\":\"5\",\"findings_last_24h\":\"2\"}\n"
+                                .to_string(),
+                        );
+                    }
+                    if body.contains("handoffs_acknowledged") {
+                        return (
+                            StatusCode::OK,
+                            "{\"handoffs_acknowledged\":\"4\",\"p50_handoff_ack_seconds\":95.0,\"p95_handoff_ack_seconds\":210.5}\n"
+                                .to_string(),
+                        );
+                    }
+                    if body.contains("investigations_total") {
+                        return (
+                            StatusCode::OK,
+                            "{\"investigations_total\":\"2\",\"investigations_kev_listed\":\"1\",\"p50_investigation_ms\":1250.0}\n"
+                                .to_string(),
+                        );
                     }
 
                     let team_filter = q
@@ -298,6 +327,98 @@ async fn findings_ingest_enforces_auth_before_json_and_roundtrips_mock_ch() {
         .await
         .unwrap_err();
     assert_eq!(err, ClickHouseError::HttpStatus(500));
+
+    // Unauthenticated GET /api/analytics/summary -> 401
+    let (st, _) = send_json(&app, Method::GET, "/api/analytics/summary", None, false, None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn analytics_summary_supports_hybrid_postgres_only_and_fallback() {
+    let Some((pool, db_url)) = maybe_test_pool().await else {
+        return;
+    };
+
+    let ch_state = MockChState::default();
+    let ch_url = spawn_mock_clickhouse(ch_state.clone()).await;
+    let ch_client =
+        ClickHouseClient::new(&ch_url, "nextsocops", "nextsocops", None).unwrap();
+
+    let analyst = create_team_and_member(&pool, "Analytics Team", "Alice", "analyst", true).await;
+    let reader = create_member_in_team(&pool, analyst.team_id, "Carol", "reader", true).await;
+
+    // 1. Postgres-only mode (ENABLE_CLICKHOUSE=false)
+    let pg_app = build_router(AppState::new(test_config(db_url.clone()), pool.clone()));
+    let (st, _) = send_json(
+        &pg_app,
+        Method::POST,
+        "/api/findings",
+        Some(&analyst),
+        true,
+        Some(json!({
+            "source_label": "SIEM",
+            "observed_at": Utc::now(),
+            "summary": "Tracked CVE finding",
+            "cve_id": "CVE-2024-6387"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+
+    let (st, pg_body) = send_json(
+        &pg_app,
+        Method::GET,
+        "/api/analytics/summary",
+        Some(&reader),
+        false,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let pg_summary: AnalyticsSummaryResponse = serde_json::from_value(pg_body).unwrap();
+    assert_eq!(pg_summary.storage_mode, "postgres_only");
+    assert_eq!(pg_summary.findings_total, 1);
+    assert_eq!(pg_summary.findings_last_24h, 1);
+    assert_eq!(pg_summary.top_cves.len(), 1);
+    assert_eq!(pg_summary.top_cves[0].cve_id, "CVE-2024-6387");
+
+    // 2. Hybrid ClickHouse mode
+    let mut cfg = test_config(db_url);
+    cfg.enable_clickhouse = true;
+    cfg.clickhouse_url = ch_url;
+    let hybrid_app = build_router(AppState::with_clickhouse(cfg, pool.clone(), Some(ch_client)));
+
+    let (st, ch_body) = send_json(
+        &hybrid_app,
+        Method::GET,
+        "/api/analytics/summary",
+        Some(&reader),
+        false,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let ch_summary: AnalyticsSummaryResponse = serde_json::from_value(ch_body).unwrap();
+    assert_eq!(ch_summary.storage_mode, "hybrid_clickhouse");
+    assert_eq!(ch_summary.findings_total, 5);
+    assert_eq!(ch_summary.handoffs_acknowledged, 4);
+    assert_eq!(ch_summary.investigations_kev_listed, 1);
+
+    // 3. ClickHouse 500 -> clean fallback to Postgres with storage_mode = "postgres_fallback"
+    ch_state.fail_queries.store(true, Ordering::SeqCst);
+    let (st, fb_body) = send_json(
+        &hybrid_app,
+        Method::GET,
+        "/api/analytics/summary",
+        Some(&analyst),
+        false,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let fb_summary: AnalyticsSummaryResponse = serde_json::from_value(fb_body).unwrap();
+    assert_eq!(fb_summary.storage_mode, "postgres_fallback");
+    assert_eq!(fb_summary.findings_total, 1);
 }
 
 #[tokio::test]

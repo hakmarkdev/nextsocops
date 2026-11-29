@@ -1,4 +1,5 @@
 pub mod advisories;
+pub mod analytics;
 pub mod auth;
 pub mod cases;
 pub mod clickhouse;
@@ -86,6 +87,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .merge(auth::router())
+        .merge(analytics::router())
         .merge(cases::router())
         .merge(handoffs::router())
         .merge(investigations::router())
