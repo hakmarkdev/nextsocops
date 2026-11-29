@@ -22,6 +22,8 @@ llama.cpp-src/
 # Demo
 *.mp4
 !/docs/demo.mp4
+!/docs/soc_operators.mp4
+!/pages/soc_operators.mp4
 
 # Nested hackathon workspace repo (tracked separately)
 hackathon-mds/distil-hackathon/
