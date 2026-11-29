@@ -63,7 +63,7 @@ Every phase and sub-bullet below maps to **one atomic Conventional Commit**. Che
   - Configure Axum to serve `web/build` on one origin with `index.html` fallback for non-`/api/*` GET requests while preserving JSON `404` on unknown `/api/*` paths.
 - [x] `feat(web): add typed API client with CSRF header and session state handling`
   - Implement `web/src/lib/api.ts` handling same-origin session bootstrap (`/api/session`), `X-CSRF-Token` injection on mutations, and typed `401`/`403`/`409`/`422`/`429` error responses.
-- [ ] `feat(web): implement SOC case queue view with filters and handoff status badges`
+- [x] `feat(web): implement SOC case queue view with filters and handoff status badges`
   - Implement `web/src/routes/+page.svelte` with **My cases** / assignee / open-closed filters, cursor pagination, new-case modal, and **Awaiting acknowledgment** / **Acknowledged** / **Recipient changed** badges.
 - [ ] `feat(web): implement case detail view, assignee control, and finding linking`
   - Implement `web/src/routes/cases/[id]/+page.svelte` with assignee selector, close/reopen toggle, finding creation, link/detach actions, and case event timeline.
